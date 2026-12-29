@@ -60,43 +60,82 @@ async function gecV2() {
   return `${hexOf(cs)}-${hexOf(sha)}`;
 }
 const escXml = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-async function synthesize(text, voice) {
-  const connId = crypto.randomUUID().replaceAll("-", "");
-  const url = `https://api.msedgeservices.com/tts/cognitiveservices/websocket/v1?Ocp-Apim-Subscription-Key=${EDGE_TOKEN}&Sec-MS-GEC=${await gecV2()}&Sec-MS-GEC-Version=2-155.0.4283.45&ConnectionId=${connId}`;
-  const resp = await fetch(url, {
-    headers: {
-      Upgrade: "websocket",
-      "User-Agent": "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36 EdgA/143.0.3650.75",
-      Origin: "https://shakurkk.github.io",
-    },
-  });
+const EDGE_UA_DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 Edg/155.0.4283.45";
+const EDGE_UA_ANDROID = "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36 EdgA/143.0.3650.75";
+const cleanDiag = (s) => String(s || "").replaceAll(EDGE_TOKEN, "…").replace(/[^\x20-\x7E]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+async function attempt(label, url, headers, text, voice) {
+  let resp;
+  try { resp = await fetch(url, { headers }); }
+  catch (e) { throw new Error(`${label}:fetch-${cleanDiag(e?.message) || "error"}`); }
   const ws = resp.webSocket;
-  if (!ws) throw new Error(`upstream ${resp.status}`);
+  if (!ws) {
+    let snippet = "";
+    try { snippet = cleanDiag(await resp.text()); } catch {}
+    throw new Error(`${label}:upstream-${resp.status}${snippet ? ":" + snippet : ""}`);
+  }
+  // Workers compat >= 2026-03-17 delivers binary frames as Blob by
+  // default; without this every audio frame was silently dropped and
+  // synthesis ended with "no audio" (the live 502). Blob frames are
+  // also handled below in case binaryType is ignored.
+  try { ws.binaryType = "arraybuffer"; } catch {}
   ws.accept();
-  const chunks = [];
+  const pending = [];
   return await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("timeout")), 25000);
+    let settled = false;
+    const fail = (msg) => { if (!settled) { settled = true; clearTimeout(timer); try { ws.close(); } catch {} reject(new Error(`${label}:${msg}`)); } };
+    const finish = async () => {
+      if (settled) return; settled = true; clearTimeout(timer);
+      try {
+        const parts = (await Promise.all(pending)).filter(Boolean);
+        const audio = new Uint8Array(parts.reduce((n, c) => n + c.length, 0));
+        let at = 0; for (const c of parts) { audio.set(c, at); at += c.length; }
+        try { ws.close(); } catch {}
+        audio.length ? resolve(audio) : reject(new Error(`${label}:no-audio(frames=${pending.length})`));
+      } catch (e) { reject(new Error(`${label}:decode-${cleanDiag(e?.message) || "error"}`)); }
+    };
+    const timer = setTimeout(() => fail(`timeout(frames=${pending.length})`), 20000);
     ws.addEventListener("message", (e) => {
       if (typeof e.data === "string") {
-        if (e.data.includes("Path:turn.end")) {
-          clearTimeout(timer);
-          const audio = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
-          let at = 0; for (const c of chunks) { audio.set(c, at); at += c.length; }
-          audio.length ? resolve(audio) : reject(new Error("no audio"));
-        }
+        if (e.data.includes("Path:turn.end")) finish();
       } else {
-        const buf = new Uint8Array(e.data);
-        if (buf.length > 2) { const hl = (buf[0] << 8) | buf[1]; if (2 + hl < buf.length) chunks.push(buf.subarray(2 + hl)); }
+        pending.push((async () => {
+          const buf = e.data instanceof Blob ? new Uint8Array(await e.data.arrayBuffer()) : new Uint8Array(e.data);
+          if (buf.length > 2) { const hl = (buf[0] << 8) | buf[1]; if (2 + hl < buf.length) return buf.slice(2 + hl); }
+          return null;
+        })());
       }
     });
-    ws.addEventListener("close", () => { if (!chunks.length) { clearTimeout(timer); reject(new Error("closed")); } });
-    ws.addEventListener("error", () => { clearTimeout(timer); reject(new Error("ws error")); });
-    const ts = new Date().toUTCString().replace("GMT", "GMT+0000 (Coordinated Universal Time)");
-    ws.send(`X-Timestamp:${ts}\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":false,"wordBoundaryEnabled":false},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}`);
-    const vname = voice === "dumar" ? "UbaxNeural" : "MuuseNeural";
-    const ssml = `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='so-SO'><voice name='Microsoft Server Speech Text to Speech Voice (so-SO, ${vname})'><prosody pitch='+0Hz' rate='+0%' volume='+0%'>${escXml(text)}</prosody></voice></speak>`;
-    ws.send(`X-RequestId:${crypto.randomUUID().replaceAll("-", "")}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${ts}\r\nPath:ssml\r\n\r\n${ssml}`);
+    ws.addEventListener("close", (e) => { pending.length ? finish() : fail(`closed-${e?.code || 0}${e?.reason ? ":" + cleanDiag(e.reason) : ""}`); });
+    ws.addEventListener("error", () => fail("ws-error"));
+    try {
+      const ts = new Date().toUTCString().replace("GMT", "GMT+0000 (Coordinated Universal Time)");
+      ws.send(`X-Timestamp:${ts}\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":false,"wordBoundaryEnabled":false},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}`);
+      const vname = voice === "dumar" ? "UbaxNeural" : "MuuseNeural";
+      const ssml = `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='so-SO'><voice name='Microsoft Server Speech Text to Speech Voice (so-SO, ${vname})'><prosody pitch='+0Hz' rate='+0%' volume='+0%'>${escXml(text)}</prosody></voice></speak>`;
+      ws.send(`X-RequestId:${crypto.randomUUID().replaceAll("-", "")}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${ts}\r\nPath:ssml\r\n\r\n${ssml}`);
+    } catch (e) { fail(`send-${cleanDiag(e?.message) || "error"}`); }
   });
+}
+async function synthesize(text, voice) {
+  const gec = await gecV2();
+  const muid = crypto.randomUUID().replaceAll("-", "").toUpperCase();
+  const conn = () => crypto.randomUUID().replaceAll("-", "");
+  const v2 = () => `https://api.msedgeservices.com/tts/cognitiveservices/websocket/v1?Ocp-Apim-Subscription-Key=${EDGE_TOKEN}&Sec-MS-GEC=${gec}&Sec-MS-GEC-Version=2-155.0.4283.45&ConnectionId=${conn()}`;
+  const attempts = [
+    // Desktop Edge UA matching the 155 token version + read-aloud origin.
+    ["v2-edge", v2(), { Upgrade: "websocket", "User-Agent": EDGE_UA_DESKTOP, Origin: "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold", Cookie: `muid=${muid};` }],
+    // Android Edge UA + site origin (proven from a browser earlier).
+    ["v2-edga", v2(), { Upgrade: "websocket", "User-Agent": EDGE_UA_ANDROID, Origin: "https://spagent.pages.dev" }],
+    // Legacy host fallback: api.msedgeservices.com sometimes answers a
+    // Workers fetch upgrade with a plain HTTP 200 instead of 101.
+    ["v1-bing", `https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=${EDGE_TOKEN}&Sec-MS-GEC=${gec}&Sec-MS-GEC-Version=2-155.0.4283.45&ConnectionId=${conn()}`, { Upgrade: "websocket", "User-Agent": EDGE_UA_DESKTOP, Origin: "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold", Cookie: `muid=${muid};` }],
+  ];
+  const errors = [];
+  for (const [label, url, headers] of attempts) {
+    try { return await attempt(label, url, headers, text, voice); }
+    catch (e) { errors.push(cleanDiag(e?.message) || `${label}:error`); }
+  }
+  throw new Error(errors.join(" | "));
 }
 
 const jsonErr = (msg, status) => new Response(msg, { status, headers: { ...CORS, "Content-Type": "text/plain; charset=utf-8" } });
@@ -113,7 +152,11 @@ export async function onRequest(context) {
   try {
     const mp3 = await synthesize(text, voice);
     return new Response(mp3, { headers: { ...CORS, "Content-Type": "audio/mpeg", "Cache-Control": "no-store" } });
-  } catch {
-    return jsonErr("Codka lama samayn karin. Mar kale isku day.", 502);
+  } catch (e) {
+    // Temporary diagnostic (no secrets): reveals upstream status per
+    // attempt so the live failure can be identified; remove once fixed.
+    const diag = cleanDiag(e?.message).slice(0, 300);
+    console.error("voice failed:", diag);
+    return jsonErr(`Codka lama samayn karin. Mar kale isku day. [diag: ${diag}]`, 502);
   }
 }
