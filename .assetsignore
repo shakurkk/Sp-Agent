@@ -1,0 +1,6 @@
+functions
+.github
+README.md
+worker.js
+wrangler.toml
+.assetsignore
