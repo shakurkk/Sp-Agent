@@ -1,4 +1,4 @@
-import { CORS, json, noKey, generateStream, fixPrompt, extractScript } from "./_lib.js";
+import { CORS, json, noKey, generateJson, fixPrompt, normalizeSomali, hasForeignLeak } from "./_lib.js";
 // POST /api/ai/edit {script, instruction} -> {script}
 export async function onRequestPost({ request, env }) {
   if (!env.GEMINI_API_KEY) return noKey();
@@ -9,8 +9,11 @@ export async function onRequestPost({ request, env }) {
   if (!script.trim() || !instruction.trim())
     return json({ error: "Qoraal ama amar lama helin." }, 400);
   try {
-    const raw = await generateStream(env, [{ text: fixPrompt(script, instruction) }]);
-    return json({ script: extractScript(raw).script });
+    const out = await generateJson(env, [{ text: fixPrompt(script, instruction) }], {
+      task: "text", timeoutMs: 30000,
+      validate: (o) => { const t = String(o?.script || "").trim(); return t.length < 5 || hasForeignLeak(t) ? "bad" : null; },
+    });
+    return json({ script: normalizeSomali(out.script) });
   } catch (e) {
     return json(
       { error: e instanceof Error ? e.message : "Wax-ka-beddelka qoraalka lama samayn karin." },
