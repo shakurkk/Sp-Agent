@@ -35,14 +35,14 @@ export async function generateJson(env,prompt,{validate,soft,maxTokens=16000}={}
   const models=[env.OPENAI_MODEL||OPENAI_MODEL,OPENAI_FALLBACK].filter((m,i,a)=>m&&a.indexOf(m)===i);
   let lastErr=null,fallback=null,note="";
   for(const model of models){
-    for(let attempt=0;attempt<2;attempt++){
+    for(let attempt=0;attempt<3;attempt++){
       try{
         const res=await fetch("https://api.openai.com/v1/chat/completions",{
           method:"POST",
           headers:{"Content-Type":"application/json","Authorization":"Bearer "+env.OPENAI_API_KEY},
           body:JSON.stringify({model,messages:[{role:"system",content:"You answer with ONLY valid JSON, no markdown, no explanation."},{role:"user",content:prompt+note}],max_completion_tokens:maxTokens,response_format:{type:"json_object"}}),
         });
-        if(!res.ok){lastErr=busy(res.status);if(res.status===429||res.status>=500)continue;break;}
+        if(!res.ok){lastErr=busy(res.status);if(res.status===429||res.status>=500){await new Promise(r=>setTimeout(r,4000*(attempt+1)));continue;}break;}
         const data=await res.json();
         const raw=String(data?.choices?.[0]?.message?.content||"");
         const parsed=JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/i,""));
