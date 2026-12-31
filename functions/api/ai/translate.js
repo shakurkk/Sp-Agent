@@ -1,6 +1,8 @@
-import {CORS,json,noAI,b64urlDecode,generateJson,SOMALI_RULES,normalizeSomali,hasForeignLeak,isAllowedYouTube,fmtTag,fmtMMSS,groupSegments} from "./_lib.js";
+import {CORS,json,noAI,b64urlDecode,generateJson,SOMALI_RULES,normalizeSomali,hasForeignLeak,isAllowedYouTube,fmtTag,fmtMMSS,groupSegments,WHISPER} from "./_lib.js";
 // POST /api/ai/translate {url|uploadId, durationSec} — SSE.
-// Transcript: Whisper segments (upload) or YouTube captions (link).
+// Transcript: Whisper segments (upload); link = YouTube captions,
+// else audio-only stream downloaded server-side -> Whisper. No upload
+// needed for the script; the file is only needed later for making.
 // Translation + polish: OpenAI server secret. No key/model choice for visitors.
 function videoId(url){
   try{const u=new URL(url);const h=u.hostname.replace(/^(www\.|m\.)/,"");
@@ -9,25 +11,95 @@ function videoId(url){
     const m=u.pathname.match(/^\/(shorts|live|embed)\/([^/]+)/);return m?m[2]:null;
   }catch{return null;}
 }
-async function captionSegments(url){
-  const id=videoId(url);if(!id)throw new Error("bad link");
-  const res=await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false",{
-    method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({videoId:id,context:{client:{clientName:"ANDROID",clientVersion:"19.09.37",androidSdkVersion:30,hl:"en",gl:"US"}}}),
-  });
-  if(!res.ok)throw new Error("player");
-  const data=await res.json();
+const YT_UA="com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip";
+async function ytPlayer(id){
+  const clients=[
+    {clientName:"ANDROID",clientVersion:"20.10.38",androidSdkVersion:35},
+    {clientName:"ANDROID",clientVersion:"19.47.53",androidSdkVersion:34},
+  ];
+  let last=null;
+  for(const c of clients){
+    try{
+      const res=await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false",{
+        method:"POST",headers:{"Content-Type":"application/json","User-Agent":YT_UA},
+        body:JSON.stringify({videoId:id,context:{client:{...c,hl:"en",gl:"US"}}}),
+      });
+      if(!res.ok)continue;
+      const data=await res.json();
+      if(data?.playabilityStatus?.status==="OK"&&(data.captions||data.streamingData))return data;
+      last=data;
+    }catch{/* try next client */}
+  }
+  if(last)return last;
+  throw new Error("player");
+}
+const xmlUnescape=(t)=>String(t||"").replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&#39;|&apos;/g,"'").replace(/&#(\d+);/g,(_,n)=>String.fromCodePoint(Number(n)||32));
+async function captionPieces(data){
   const tracks=data?.captions?.playerCaptionsTracklistRenderer?.captionTracks||[];
   if(!tracks.length)throw new Error("no captions");
-  const track=tracks.find(t=>!t.kind)||tracks[0];
-  const cap=await fetch(track.baseUrl+"&fmt=json3");
+  const track=tracks.find(t=>t.languageCode==="en"&&!t.kind)
+    ||tracks.find(t=>t.languageCode==="en")
+    ||tracks.find(t=>!t.kind)||tracks[0];
+  const cap=await fetch(track.baseUrl+"&fmt=srv3",{headers:{"User-Agent":YT_UA}});
   if(!cap.ok)throw new Error("captions");
-  const cj=await cap.json();
-  const pieces=(cj.events||[]).filter(e=>e.segs).map(e=>({
-    sec:(e.tStartMs||0)/1000,
-    text:e.segs.map(s=>s.utf8||"").join(""),
-  }));
+  const text=await cap.text();
+  let pieces=[];
+  if(text.trim().startsWith("{")){
+    const cj=JSON.parse(text);
+    pieces=(cj.events||[]).filter(e=>e.segs).map(e=>({sec:(e.tStartMs||0)/1000,text:e.segs.map(x=>x.utf8||"").join("")}));
+  }else{
+    // srv3 XML: <p t="ms" d="ms"><s>words</s></p> (fmt=json3 also returns this now)
+    for(const m of text.matchAll(/<p\s+t="(\d+)"[^>]*>([\s\S]*?)<\/p>/g)){
+      const inner=xmlUnescape(m[2].replace(/<[^>]+>/g,"")).replace(/\s+/g," ").trim();
+      if(inner)pieces.push({sec:Number(m[1])/1000,text:inner});
+    }
+  }
+  pieces=pieces.filter(x=>x.text.trim()&&!/^\[[^\]]*\]$/.test(x.text.trim()));
+  if(!pieces.length)throw new Error("empty captions");
+  return pieces;
+}
+const toB64=(bytes)=>{let bin="";for(let i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return btoa(bin);};
+// No captions: download the audio-only stream server-side (ranged
+// requests — a plain GET is refused) and transcribe with Whisper.
+// The visitor still uploads nothing; upload is only for making.
+async function audioPieces(env,data){
+  if(!env.AI)throw new Error("no ai");
+  const fmts=(data?.streamingData?.adaptiveFormats||[])
+    .filter(f=>String(f.mimeType||"").startsWith("audio")&&f.url)
+    .sort((a,b)=>(a.bitrate||1e9)-(b.bitrate||1e9));
+  const fmt=fmts.find(f=>String(f.mimeType).includes("audio/mp4"))||fmts[0];
+  if(!fmt)throw new Error("no audio");
+  const total=Number(fmt.contentLength)||0;
+  if(total>25*1024*1024)throw new Error("audio too big");
+  const chunks=[];let got=0;
+  const STEP=64*1024; // larger ranges are refused (403)
+  for(let start=0;start<(total||STEP);start+=STEP){
+    const end=total?Math.min(start+STEP,total)-1:start+STEP-1;
+    const res=await fetch(fmt.url,{headers:{"User-Agent":YT_UA,Range:`bytes=${start}-${end}`}});
+    if(!res.ok&&res.status!==206)throw new Error("audio fetch");
+    const buf=new Uint8Array(await res.arrayBuffer());
+    if(!buf.length)break;
+    chunks.push(buf);got+=buf.length;
+    if(!total||got>=total)break;
+  }
+  if(!got)throw new Error("audio empty");
+  const bytes=new Uint8Array(got);let at=0;
+  for(const c of chunks){bytes.set(c,at);at+=c.length;}
+  const out=await env.AI.run(WHISPER,{audio:toB64(bytes),task:"transcribe",vad_filter:true});
+  const segs=Array.isArray(out?.segments)?out.segments:[];
+  const pieces=segs.length
+    ?segs.map(x=>({sec:Number(x.start)||0,text:String(x.text||"")}))
+    :(out?.text?[{sec:0,text:String(out.text)}]:[]);
+  if(!pieces.length)throw new Error("whisper empty");
+  return pieces;
+}
+async function linkSegments(env,url){
+  const id=videoId(url);if(!id)throw new Error("bad link");
+  const data=await ytPlayer(id);
   const dur=Number(data?.videoDetails?.lengthSeconds)||0;
+  let pieces=null;
+  try{pieces=await captionPieces(data);}catch{pieces=null;}
+  if(!pieces)pieces=await audioPieces(env,data);
   return {segments:groupSegments(pieces),durationSec:dur};
 }
 export async function onRequestPost({request,env}){
@@ -39,7 +111,7 @@ export async function onRequestPost({request,env}){
     try{rawSegments=b64urlDecode(body.uploadId).segments;}catch{return json({error:"Faylka lama helin. Mar kale soo geli."},400);}
     if(!Array.isArray(rawSegments)||!rawSegments.length)return json({error:"Transcript lama helin. Mar kale soo geli."},400);
   }else if(body.url&&isAllowedYouTube(body.url)){
-    try{const c=await captionSegments(body.url.trim());rawSegments=c.segments;linkDur=c.durationSec;}
+    try{const c=await linkSegments(env,body.url.trim());rawSegments=c.segments;linkDur=c.durationSec;}
     catch{return json({error:"Linkigan qoraalkiisa lama heli karo. Fadlan soo geli faylka muuqaalka."},400);}
     if(!rawSegments.length)return json({error:"Linkigan qoraalkiisa lama heli karo. Fadlan soo geli faylka muuqaalka."},400);
   }else if(body.url)return json({error:"Linkigan lama akhrin karo. Fadlan soo geli faylka muuqaalka."},400);
