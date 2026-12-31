@@ -26,7 +26,7 @@ export const fmtTag=(sec)=>{const s=Math.max(0,Math.floor(sec||0));return `[${St
 export const fmtMMSS=(sec)=>{const s=Math.max(0,Math.round(sec||0));return `${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`;};
 export const b64urlEncode=(obj)=>{const bytes=new TextEncoder().encode(JSON.stringify(obj));let bin="";for(let i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return btoa(bin).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");};
 export const b64urlDecode=(s)=>{const bin=atob(s.replace(/-/g,"+").replace(/_/g,"/"));const bytes=Uint8Array.from(bin,c=>c.charCodeAt(0));return JSON.parse(new TextDecoder().decode(bytes));};
-const busy=()=>{const e=new Error("AI-gu hadda waa buuxaa. Daqiiqad sug oo mar kale isku day.");e.status=503;return e;};
+const busy=(code)=>{const e=new Error("AI-gu hadda waa buuxaa. Daqiiqad sug oo mar kale isku day."+(code?` (code ${code})`:""));e.status=503;return e;};
 // One OpenAI JSON call (cheap current model, env override) + validation.
 export async function generateJson(env,prompt,{validate,soft,maxTokens=16000}={}){
   if(!env.OPENAI_API_KEY)throw busy();
@@ -40,7 +40,7 @@ export async function generateJson(env,prompt,{validate,soft,maxTokens=16000}={}
           headers:{"Content-Type":"application/json","Authorization":"Bearer "+env.OPENAI_API_KEY},
           body:JSON.stringify({model,messages:[{role:"system",content:"You answer with ONLY valid JSON, no markdown, no explanation."},{role:"user",content:prompt+note}],max_completion_tokens:maxTokens,response_format:{type:"json_object"}}),
         });
-        if(!res.ok){lastErr=busy();if(res.status===429||res.status>=500)continue;break;}
+        if(!res.ok){lastErr=busy(res.status);if(res.status===429||res.status>=500)continue;break;}
         const data=await res.json();
         const raw=String(data?.choices?.[0]?.message?.content||"");
         const parsed=JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/i,""));
