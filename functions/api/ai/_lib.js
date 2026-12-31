@@ -44,7 +44,7 @@ export async function generateJson(env,prompt,{validate,maxTokens=4096}={}){
         const res=await fetch("https://api.openai.com/v1/chat/completions",{
           method:"POST",
           headers:{"Content-Type":"application/json","Authorization":"Bearer "+env.OPENAI_API_KEY},
-          body:JSON.stringify({model,messages:[{role:"system",content:"You answer with ONLY valid JSON, no markdown, no explanation."},{role:"user",content:prompt}],max_completion_tokens:maxTokens,temperature:0.2,response_format:{type:"json_object"}}),
+          body:JSON.stringify({model,messages:[{role:"system",content:"You answer with ONLY valid JSON, no markdown, no explanation."},{role:"user",content:prompt}],max_completion_tokens:maxTokens,response_format:{type:"json_object"}}),
         });
         if(!res.ok){lastErr=busy();if(res.status===429||res.status>=500)continue;break;}
         const data=await res.json();

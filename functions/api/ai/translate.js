@@ -15,10 +15,14 @@ const YT_UA="com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip";
 async function ytPlayer(id){
   const clients=[
     {clientName:"ANDROID",clientVersion:"20.10.38",androidSdkVersion:35},
+    {clientName:"IOS",clientVersion:"20.10.4",deviceMake:"Apple",deviceModel:"iPhone16,2",osName:"iPhone",osVersion:"17.5.1.21F90"},
+    {clientName:"ANDROID_VR",clientVersion:"1.62.20",androidSdkVersion:32,deviceMake:"Oculus",deviceModel:"Quest 3",osName:"Android",osVersion:"12L"},
+    {clientName:"TVHTML5_SIMPLY_EMBEDDED_PLAYER",clientVersion:"2.0"},
+    {clientName:"WEB",clientVersion:"2.20250101.00.00"},
     {clientName:"ANDROID",clientVersion:"19.47.53",androidSdkVersion:34},
   ];
   let last=null;
-  for(const c of clients){
+  for(let round=0;round<2;round++)for(const c of clients){
     try{
       const res=await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false",{
         method:"POST",headers:{"Content-Type":"application/json","User-Agent":YT_UA},
@@ -40,13 +44,24 @@ async function captionPieces(data){
   const track=tracks.find(t=>t.languageCode==="en"&&!t.kind)
     ||tracks.find(t=>t.languageCode==="en")
     ||tracks.find(t=>!t.kind)||tracks[0];
-  const cap=await fetch(track.baseUrl+"&fmt=srv3",{headers:{"User-Agent":YT_UA}});
-  if(!cap.ok)throw new Error("captions");
-  const text=await cap.text();
+  let text="";
+  for(const fmt of ["srv3","json3","vtt"]){
+    for(let a=0;a<2&&!text;a++){
+      try{const cap=await fetch(track.baseUrl+"&fmt="+fmt,{headers:{"User-Agent":YT_UA}});
+        if(cap.ok){const t=await cap.text();if(t.trim().length>20)text=t;}}catch{}
+    }
+    if(text)break;
+  }
+  if(!text)throw new Error("captions");
   let pieces=[];
   if(text.trim().startsWith("{")){
     const cj=JSON.parse(text);
     pieces=(cj.events||[]).filter(e=>e.segs).map(e=>({sec:(e.tStartMs||0)/1000,text:e.segs.map(x=>x.utf8||"").join("")}));
+  }else if(text.includes("-->")){
+    for(const m of text.matchAll(/(\d+):(\d+):(\d+)[.,](\d+)\s+-->.*\n([\s\S]*?)(?=\n\n|$)/g)){
+      const inner=xmlUnescape(m[5].replace(/<[^>]+>/g,"")).replace(/\s+/g," ").trim();
+      if(inner)pieces.push({sec:Number(m[1])*3600+Number(m[2])*60+Number(m[3]),text:inner});
+    }
   }else{
     // srv3 XML: <p t="ms" d="ms"><s>words</s></p> (fmt=json3 also returns this now)
     for(const m of text.matchAll(/<p\s+t="(\d+)"[^>]*>([\s\S]*?)<\/p>/g)){
