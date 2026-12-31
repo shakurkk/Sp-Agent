@@ -230,6 +230,7 @@ export async function onRequestPost({request,env}){
         for(const s of input){
           const t=String(o.items.find(x=>Number(x.id)===s.id)?.somali||"");
           if(/\d/.test(t))return `item ${s.id} contains digits; write numbers as Somali words`;
+          if(/\b(tidhaah|yidhaah)/i.test(t))return `item ${s.id} uses dialect tidhaahda/yidhaahda; use standard tiraahdaa/yiraahdaa`;
           if(s.source.length>80&&t.length<s.source.length*0.55)return `item ${s.id} is much shorter than the source; translate every sentence`;
         }
         return null;};
