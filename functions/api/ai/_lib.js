@@ -1,12 +1,12 @@
-// SP AGENT server AI — Cloudflare Workers AI (env.AI binding).
-// No API key anywhere: transcript by Whisper, Somali translation by
-// Llama, both on the server. Visitors never enter a key or model.
+// SP AGENT server AI — transcript by Workers AI Whisper (env.AI binding),
+// Somali translation/polish/edit by OpenAI (env.OPENAI_API_KEY secret).
+// Visitors never enter a key or choose a model; the key stays server-side.
 export const CORS={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Methods":"GET, POST, DELETE, OPTIONS","Access-Control-Allow-Headers":"Content-Type"};
 export const json=(obj,status=200)=>new Response(JSON.stringify(obj),{status,headers:{...CORS,"Content-Type":"application/json","Cache-Control":"no-store"}});
 export const noAI=()=>json({ready:false,error:"Turjumaadda server-ka wali lama diyaarin. Mar kale isku day."},503);
 export const WHISPER="@cf/openai/whisper-large-v3-turbo";
-export const LLAMA="@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-export const LLAMA_FALLBACK="@cf/meta/llama-3.1-8b-instruct-fp8";
+export const OPENAI_MODEL="gpt-6-luna";
+export const OPENAI_FALLBACK="gpt-5.6-luna";
 export const SOMALI_RULES=`AF-SOOMAALI SAX AH IYO DHAWAAQ — follow ALL of these rules:
 1. Use fluent, correct, natural Af-Soomaali (fasiix ah, sax ah oo dabiici u dhigan).
 2. Write foreign people's names, cities and countries the way they are pronounced in Somali; never leave them in English spelling.
@@ -33,18 +33,28 @@ export const fmtMMSS=(sec)=>{const s=Math.max(0,Math.round(sec||0));return `${Ma
 export const b64urlEncode=(obj)=>{const bytes=new TextEncoder().encode(JSON.stringify(obj));let bin="";for(let i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return btoa(bin).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");};
 export const b64urlDecode=(s)=>{const bin=atob(s.replace(/-/g,"+").replace(/_/g,"/"));const bytes=Uint8Array.from(bin,c=>c.charCodeAt(0));return JSON.parse(new TextDecoder().decode(bytes));};
 const busy=()=>{const e=new Error("AI-gu hadda waa buuxaa. Daqiiqad sug oo mar kale isku day.");e.status=503;return e;};
-// One Llama JSON call with fallback model + validation.
+// One OpenAI JSON call (cheap current model, env override) + validation.
 export async function generateJson(env,prompt,{validate,maxTokens=4096}={}){
+  if(!env.OPENAI_API_KEY)throw busy();
+  const models=[env.OPENAI_MODEL||OPENAI_MODEL,OPENAI_FALLBACK].filter((m,i,a)=>m&&a.indexOf(m)===i);
   let lastErr=null;
-  for(const model of [LLAMA,LLAMA_FALLBACK]){
-    try{
-      const out=await env.AI.run(model,{messages:[{role:"system",content:"You answer with ONLY valid JSON, no markdown, no explanation."},{role:"user",content:prompt}],max_tokens:maxTokens,temperature:0.2});
-      const raw=typeof out?.response==="string"?out.response:JSON.stringify(out?.response??"");
-      const parsed=JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/i,""));
-      const problem=validate?validate(parsed):null;
-      if(problem){lastErr=busy();continue;}
-      return parsed;
-    }catch{lastErr=busy();}
+  for(const model of models){
+    for(let attempt=0;attempt<2;attempt++){
+      try{
+        const res=await fetch("https://api.openai.com/v1/chat/completions",{
+          method:"POST",
+          headers:{"Content-Type":"application/json","Authorization":"Bearer "+env.OPENAI_API_KEY},
+          body:JSON.stringify({model,messages:[{role:"system",content:"You answer with ONLY valid JSON, no markdown, no explanation."},{role:"user",content:prompt}],max_completion_tokens:maxTokens,temperature:0.2,response_format:{type:"json_object"}}),
+        });
+        if(!res.ok){lastErr=busy();if(res.status===429||res.status>=500)continue;break;}
+        const data=await res.json();
+        const raw=String(data?.choices?.[0]?.message?.content||"");
+        const parsed=JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/i,""));
+        const problem=validate?validate(parsed):null;
+        if(problem){lastErr=busy();continue;}
+        return parsed;
+      }catch{lastErr=busy();}
+    }
   }
   throw lastErr??busy();
 }

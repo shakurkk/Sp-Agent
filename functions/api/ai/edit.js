@@ -1,7 +1,7 @@
 import {CORS,json,noAI,generateJson,fixPrompt,normalizeSomali,hasForeignLeak} from "./_lib.js";
-// POST /api/ai/edit {script, instruction} -> {script} (Llama)
+// POST /api/ai/edit {script, instruction} -> {script} (OpenAI)
 export async function onRequestPost({request,env}){
-  if(!env.AI)return noAI();
+  if(!env.OPENAI_API_KEY)return noAI();
   let body;try{body=await request.json();}catch{return json({error:"Codsigu waa qaldan yahay."},400);}
   const script=String(body.script??"").slice(0,30000);
   const instruction=String(body.instruction??"").slice(0,2000);

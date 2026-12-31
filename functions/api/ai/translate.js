@@ -1,7 +1,7 @@
 import {CORS,json,noAI,b64urlDecode,generateJson,SOMALI_RULES,normalizeSomali,hasForeignLeak,isAllowedYouTube,fmtTag,fmtMMSS,groupSegments} from "./_lib.js";
 // POST /api/ai/translate {url|uploadId, durationSec} — SSE.
 // Transcript: Whisper segments (upload) or YouTube captions (link).
-// Translation + polish: Llama. No key, no model choice for visitors.
+// Translation + polish: OpenAI server secret. No key/model choice for visitors.
 function videoId(url){
   try{const u=new URL(url);const h=u.hostname.replace(/^(www\.|m\.)/,"");
     if(h==="youtu.be")return u.pathname.split("/")[1]||null;
@@ -31,7 +31,7 @@ async function captionSegments(url){
   return {segments:groupSegments(pieces),durationSec:dur};
 }
 export async function onRequestPost({request,env}){
-  if(!env.AI)return noAI();
+  if(!env.OPENAI_API_KEY)return noAI();
   let body;try{body=await request.json();}catch{return json({error:"Codsigu waa qaldan yahay."},400);}
   const durationSec=Number(body.durationSec)||0;
   let rawSegments=null,linkDur=0;
