@@ -16,7 +16,7 @@ export const SOMALI_RULES=`SHARUUDAHA QORAALKA AF-SOOMAALIGA — follow ALL:
 6. Timestamps are timing only. Never put a time marker inside the spoken text.
 7. Fixed spellings: subscribe = sabskaraayb, like (the button) = laayk, share = sheer, comment = koment, follow = foolow, link = liink, click = kilik, notification = nootifikeeshan. For subscribe say 'kanaalka sabskaraayb u saara' (plural) or 'u saar' (singular), never 'sabskaraayb u sameeya'.
 8. Standard Somali only, never dialect forms: tiraahdaa / yiraahdaa / tiraahdo (never tidhaahda, yidhaahda, tidhaahdo). Plural subjects take plural verbs (bakayleyaal badan ayaa ka soo muuqdaan, dadku way u tagaan).
-9. Every segment must read as complete sentences: never split one sentence across two timestamps, and open/close quotation marks inside the same segment. Foreign names are always phonetic (Jack = Jaak, Lily = Liili, Michael = Maykal).
+9. Every segment must read as complete sentences: never split one sentence across two timestamps, and open/close quotation marks inside the same segment. Foreign names are always phonetic (Jack = Jaak, Lily = Liila, Michael = Maykal).
 Grammar: gender agreement is strict (haweeney/gabar = way, waxay, -tay; nin/wiil = wuu, wuxuu, -ay). Do not repeat the same noun in every sentence; use pronouns naturally. Family words: ayeeyo = grandmother, dumaashi = sister-in-law or brother-in-law's wife. No Arabic, Chinese or other non-Latin script. No leftover English sentences.`;
 export function fixPrompt(script,instruction){return "Edit this Somali narration script following the user's instruction. Change only what the instruction requires; keep everything else, keep numbers written as Somali words, keep it one flowing script. Keep every [MM:SS] time marker exactly as it is, at the start of its paragraph; markers are timing only, never spoken. "+SOMALI_RULES+" Preserve those Somali phonetic spellings (sabskaraayb, laayk, sheer, koment, foolow, liink, kilik, nootifikeeshan) exactly; never revert them to English. Return ONLY a JSON object: {\"script\":\"the full edited script\"}.\nInstruction: "+instruction+"\nScript:\n"+script;}
 export const hasForeignLeak=(t)=>/[\u0600-\u06FF\u0750-\u077F\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0400-\u04FF\u0900-\u097F\u0590-\u05FF\u0E00-\u0E7F]/.test(String(t||""));
@@ -59,11 +59,16 @@ export async function generateJson(env,prompt,{validate,soft,maxTokens=16000}={}
 }
 // Group raw timed pieces into 7-14s story beats.
 export function groupSegments(pieces){
+  // Event-based sync: sentence-level segments. A new segment starts
+  // at each sentence end or after 5s, keeping the exact start time
+  // of its first piece, so narration aligns to the event it describes
+  // instead of a coarse 12s block.
   const segs=[];let cur=null;
   for(const p of pieces){
     const text=String(p.text||"").replace(/\s+/g," ").trim();if(!text)continue;
     const sec=Math.max(0,Number(p.sec)||0);
-    if(!cur||sec-cur.sec>=12){cur={sec,text};segs.push(cur);}
+    const sentenceDone=cur&&/[.!?…]["'”’)]?$/.test(cur.text);
+    if(!cur||sentenceDone||sec-cur.sec>=5){cur={sec,text};segs.push(cur);}
     else cur.text+=" "+text;
   }
   return segs.map(s=>({sec:Math.floor(s.sec),time:fmtTag(s.sec),text:s.text}));
