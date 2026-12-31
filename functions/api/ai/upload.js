@@ -17,8 +17,20 @@ function wavChunks(bytes){
   const bytesPerSec=fmt.rate*fmt.channels*(fmt.bits/8);
   const chunkBytes=Math.floor(bytesPerSec*60);
   const chunks=[];
-  for(let off=0;off<dataLen;off+=chunkBytes){
-    const len=Math.min(chunkBytes,dataLen-off);
+  const step=fmt.channels*(fmt.bits/8);
+  // Cut at the quietest moment in the last 8s of each minute, not mid-word.
+  const quietCut=(off)=>{
+    const end=off+chunkBytes;if(end>=dataLen)return dataLen;
+    if(fmt.bits!==16)return end;
+    const win=Math.floor(fmt.rate*0.3)*step;let best=end,low=Infinity;
+    for(let p=end-8*bytesPerSec;p+win<=end;p+=win){
+      let sum=0;for(let q=p;q+1<p+win;q+=step*4)sum+=Math.abs(v.getInt16(dataOff+q,true));
+      if(sum<low){low=sum;best=p+Math.floor(win/step/2)*step;}
+    }
+    return best;
+  };
+  for(let off=0,next=0;off<dataLen;off=next){
+    next=quietCut(off);const len=next-off;
     const out=new Uint8Array(44+len);const ov=new DataView(out.buffer);
     const put=(o,s)=>{for(let i=0;i<s.length;i++)out[o+i]=s.charCodeAt(i);};
     put(0,"RIFF");ov.setUint32(4,36+len,true);put(8,"WAVE");put(12,"fmt ");
@@ -42,7 +54,7 @@ export async function onRequestPost({request,env}){
   try{
     const pieces=[];
     for(const part of parts){
-      const out=await env.AI.run(WHISPER,{audio:toB64(part.bytes),task:"transcribe",vad_filter:true});
+      const out=await env.AI.run(WHISPER,{audio:toB64(part.bytes),task:"transcribe",vad_filter:false,condition_on_previous_text:false});
       const segs=Array.isArray(out?.segments)?out.segments:[];
       if(segs.length)for(const s of segs)pieces.push({sec:part.startSec+(Number(s.start)||0),text:s.text});
       else if(out?.text)pieces.push({sec:part.startSec,text:out.text});

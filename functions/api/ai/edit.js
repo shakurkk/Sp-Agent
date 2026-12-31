@@ -7,7 +7,7 @@ export async function onRequestPost({request,env}){
   const instruction=String(body.instruction??"").slice(0,2000);
   if(!script.trim()||!instruction.trim())return json({error:"Qoraal ama amar lama helin."},400);
   try{
-    const out=await generateJson(env,fixPrompt(script,instruction),{validate:(o)=>{const t=String(o?.script||"").trim();return t.length<5||hasForeignLeak(t)?"bad":null;}});
+    const out=await generateJson(env,fixPrompt(script,instruction),{maxTokens:32000,validate:(o)=>{const t=String(o?.script||"").trim();if(t.length<5||hasForeignLeak(t))return "bad";return (script.match(/\[\d{1,3}:\d{2}\]/g)||[]).every(m=>t.includes(m))?null:"markers lost";}});
     return json({script:normalizeSomali(out.script)});
   }catch(e){return json({error:e instanceof Error?e.message:"Wax-ka-beddelka qoraalka lama samayn karin."},e?.status||502);}
 }

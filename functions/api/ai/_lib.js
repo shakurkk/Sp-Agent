@@ -7,21 +7,15 @@ export const noAI=()=>json({ready:false,error:"Turjumaadda server-ka wali lama d
 export const WHISPER="@cf/openai/whisper-large-v3-turbo";
 export const OPENAI_MODEL="gpt-6-luna";
 export const OPENAI_FALLBACK="gpt-5.6-luna";
-export const SOMALI_RULES=`AF-SOOMAALI SAX AH IYO DHAWAAQ — follow ALL of these rules:
-1. Use fluent, correct, natural Af-Soomaali (fasiix ah, sax ah oo dabiici u dhigan).
-2. Write foreign people's names, cities and countries the way they are pronounced in Somali; never leave them in English spelling.
-3. Examples: Michael → Maykal, Australia → Ostaraaliya, Chicago → Shikaago.
-4. Write ALL numbers as Somali words; never use digit numbers.
-5. Keep every number's exact value. Seven years = toddoba sano, never toddobaatan sano.
-6. Do not change the story's meaning, the names, the relationships between people, or the events.
-7. Do not translate word by word. Translate the exact meaning in beautiful, natural Somali speech.
-8. Before delivering the script, re-read it and correct every grammar, spelling and meaning error.
-9. Preserve the timestamps and the order of events so the voice and the video stay in sync. Timestamps are timing only, never spoken words.
-10. The final script must be ready to be turned directly into a Somali voice (Muuse/Ubax TTS).
-11. Keep one fixed pronunciation glossary, so editing never reverts these words to English: subscribe → sabskaraayb, like → laayk, share → sheer, comment → koment, follow → foolow, link → liink, click → kilik, notification → nootifikeeshan. Never revert these spellings to English or to a stiff translation.
-12. Family roles exact: adoptive parents=waalidka soo korsaday, biological parents=waalidka dhabta ah, adoptive sister=walaasheed ay la korsatay, sister-in-law=dumaashi, clan/village elder=odaygii reerka, older brother=walaalkeed ka weyn, grandmother=ayeeyadeed. Pronouns: he=wuxuu, she=waxay, her mother=hooyadeed, their home=gurigooda.
-13. Concrete: porridge=boorash (never caano), steamed bread=rooti uumi lagu kariyay, sweet water=biyo macaan, pig farm=beer doofaarro, vaccine/injection=cirbad ama talaal (never toogasho), despise=quudhsan (never qoomameyn), be moved=qiirootay, good appetite=rabitaan cunto oo wanaagsan.
-14. Gender agreement strict: feminine (gabadh,hooyo,ayeeyo,dumaashi,haweenay,walaashii)=waxay/way/iyadu/markii ay/-tay; masculine (aabbe,wiil,walaalkeed,nin,oday)=wuxuu/wuu/isagu/markii uu/-ay. Never repeat gabadhii yarayd/aabbaha every sentence; use pronouns. Spelling consistent: aabbaha/aabbuhu/aabbihii, yarayd, raalli-gelin. Never invent garbled words; natural storytelling, no stiff literal translation, no non-Somali script.`;
+export const SOMALI_RULES=`SHARUUDAHA QORAALKA AF-SOOMAALIGA — follow ALL:
+1. Af-Soomaali fasiix ah, dabiici ah (standard Somali as spoken by a good narrator). Translate the meaning, never word by word. Use only real Somali words and standard spelling; never invent a word.
+2. Meaning, names, relationships and events never change. Keep the same name spelled the same way everywhere.
+3. Nothing is removed and nothing is added: every sentence, detail, name and number in the source must appear.
+4. Every number is written as correct Somali words, never digits (7 = toddoba, 17 = toddoba iyo toban, 70 = toddobaatan, 2026 = laba kun iyo lix iyo labaatan).
+5. Foreign names, cities and countries are written as pronounced in Somali (Michael = Maykal, Chicago = Shikaago, Australia = Ostaraaliya).
+6. Timestamps are timing only. Never put a time marker inside the spoken text.
+7. Fixed spellings: subscribe = sabskaraayb, like (the button) = laayk, share = sheer, comment = koment, follow = foolow, link = liink, click = kilik, notification = nootifikeeshan.
+Grammar: gender agreement is strict (haweeney/gabar = way, waxay, -tay; nin/wiil = wuu, wuxuu, -ay). Do not repeat the same noun in every sentence; use pronouns naturally. Family words: ayeeyo = grandmother, dumaashi = sister-in-law or brother-in-law's wife. No Arabic, Chinese or other non-Latin script. No leftover English sentences.`;
 export function fixPrompt(script,instruction){return "Edit this Somali narration script following the user's instruction. Change only what the instruction requires; keep everything else, keep numbers written as Somali words, keep it one flowing script. Keep every [MM:SS] time marker exactly as it is, at the start of its paragraph; markers are timing only, never spoken. "+SOMALI_RULES+" Preserve those Somali phonetic spellings (sabskaraayb, laayk, sheer, koment, foolow, liink, kilik, nootifikeeshan) exactly; never revert them to English. Return ONLY a JSON object: {\"script\":\"the full edited script\"}.\nInstruction: "+instruction+"\nScript:\n"+script;}
 export const hasForeignLeak=(t)=>/[\u0600-\u06FF\u0750-\u077F\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0400-\u04FF\u0900-\u097F\u0590-\u05FF\u0E00-\u0E7F]/.test(String(t||""));
 const GLOSS=[[/\bsubscribes?\b/gi,"sabskaraayb"],[/\bsubscribing\b/gi,"sabskaraayb"],[/\bsubscribed\b/gi,"sabskaraayb"],[/\blikes?\b/gi,"laayk"],[/\bshares?\b/gi,"sheer"],[/\bcomments?\b/gi,"koment"],[/\bfollows?\b/gi,"foolow"],[/\bfollowing\b/gi,"foolow"],[/\blinks?\b/gi,"liink"],[/\bclicks?\b/gi,"kilik"],[/\bnotifications?\b/gi,"nootifikeeshan"],[/\bporridge\b/gi,"boorash"]];
@@ -34,17 +28,17 @@ export const b64urlEncode=(obj)=>{const bytes=new TextEncoder().encode(JSON.stri
 export const b64urlDecode=(s)=>{const bin=atob(s.replace(/-/g,"+").replace(/_/g,"/"));const bytes=Uint8Array.from(bin,c=>c.charCodeAt(0));return JSON.parse(new TextDecoder().decode(bytes));};
 const busy=()=>{const e=new Error("AI-gu hadda waa buuxaa. Daqiiqad sug oo mar kale isku day.");e.status=503;return e;};
 // One OpenAI JSON call (cheap current model, env override) + validation.
-export async function generateJson(env,prompt,{validate,maxTokens=4096}={}){
+export async function generateJson(env,prompt,{validate,soft,maxTokens=16000}={}){
   if(!env.OPENAI_API_KEY)throw busy();
   const models=[env.OPENAI_MODEL||OPENAI_MODEL,OPENAI_FALLBACK].filter((m,i,a)=>m&&a.indexOf(m)===i);
-  let lastErr=null;
+  let lastErr=null,fallback=null,note="";
   for(const model of models){
     for(let attempt=0;attempt<2;attempt++){
       try{
         const res=await fetch("https://api.openai.com/v1/chat/completions",{
           method:"POST",
           headers:{"Content-Type":"application/json","Authorization":"Bearer "+env.OPENAI_API_KEY},
-          body:JSON.stringify({model,messages:[{role:"system",content:"You answer with ONLY valid JSON, no markdown, no explanation."},{role:"user",content:prompt}],max_completion_tokens:maxTokens,response_format:{type:"json_object"}}),
+          body:JSON.stringify({model,messages:[{role:"system",content:"You answer with ONLY valid JSON, no markdown, no explanation."},{role:"user",content:prompt+note}],max_completion_tokens:maxTokens,response_format:{type:"json_object"}}),
         });
         if(!res.ok){lastErr=busy();if(res.status===429||res.status>=500)continue;break;}
         const data=await res.json();
@@ -52,10 +46,13 @@ export async function generateJson(env,prompt,{validate,maxTokens=4096}={}){
         const parsed=JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/i,""));
         const problem=validate?validate(parsed):null;
         if(problem){lastErr=busy();continue;}
+        const weak=soft?soft(parsed):null;
+        if(weak){fallback=parsed;note="\nYour previous answer had this problem, fix it: "+weak;continue;}
         return parsed;
       }catch{lastErr=busy();}
     }
   }
+  if(fallback)return fallback;
   throw lastErr??busy();
 }
 // Group raw timed pieces into 7-14s story beats.

@@ -77,6 +77,35 @@ const toB64=(bytes)=>{let bin="";for(let i=0;i<bytes.length;i+=0x8000)bin+=Strin
 // No captions: download the audio-only stream server-side (ranged
 // requests — a plain GET is refused) and transcribe with Whisper.
 // The visitor still uploads nothing; upload is only for making.
+// YouTube audio is fragmented MP4: header + (moof+mdat)*. Cut it into
+// ~60s playable pieces so long audio is heard completely, like an upload.
+export function splitMp4(b){
+  const v=new DataView(b.buffer,b.byteOffset,b.byteLength);
+  const type=(o)=>String.fromCharCode(b[o+4],b[o+5],b[o+6],b[o+7]);
+  const find=(from,to,name)=>{for(let o=from;o+8<=to;){const n=v.getUint32(o);if(n<8)break;const t=type(o);
+    if(t===name)return o;if(["moov","trak","mdia","moof","traf"].includes(t)){const r=find(o+8,Math.min(o+n,to),name);if(r>=0)return r;}o+=n;}return -1;};
+  const mdhd=find(0,b.length,"mdhd");
+  const scale=mdhd>=0?v.getUint32(mdhd+(b[mdhd+8]===1?28:20)):0;
+  const frags=[];let head=0;
+  for(let o=0;o+8<=b.length;){
+    const n=v.getUint32(o),t=type(o);if(n<8||o+n>b.length)break;
+    if(t==="moof"){const d=find(o,o+n,"tfdt");if(d<0||!scale)return [{bytes:b,startSec:0}];
+      const time=b[d+8]===1?v.getUint32(d+12)*4294967296+v.getUint32(d+16):v.getUint32(d+12);
+      frags.push({from:o,to:o+n,sec:time/scale});}
+    else if(t==="mdat"&&frags.length)frags.at(-1).to=o+n;
+    else if(!frags.length&&(t==="ftyp"||t==="moov"))head=o+n;
+    o+=n;
+  }
+  if(!head||!frags.length)return [{bytes:b,startSec:0}];
+  const out=[];
+  for(let i=0;i<frags.length;){
+    let j=i+1;while(j<frags.length&&frags[j].sec-frags[i].sec<60)j++;
+    const body=b.subarray(frags[i].from,frags[j-1].to);
+    const part=new Uint8Array(head+body.length);part.set(b.subarray(0,head));part.set(body,head);
+    out.push({bytes:part,startSec:frags[i].sec});i=j;
+  }
+  return out;
+}
 async function audioPieces(env,data){
   if(!env.AI)throw new Error("no ai");
   const fmts=(data?.streamingData?.adaptiveFormats||[])
@@ -100,21 +129,28 @@ async function audioPieces(env,data){
   if(!got)throw new Error("audio empty");
   const bytes=new Uint8Array(got);let at=0;
   for(const c of chunks){bytes.set(c,at);at+=c.length;}
-  const out=await env.AI.run(WHISPER,{audio:toB64(bytes),task:"transcribe",vad_filter:true});
-  const segs=Array.isArray(out?.segments)?out.segments:[];
-  const pieces=segs.length
-    ?segs.map(x=>({sec:Number(x.start)||0,text:String(x.text||"")}))
-    :(out?.text?[{sec:0,text:String(out.text)}]:[]);
+  const pieces=[];let end=0;
+  for(const part of splitMp4(bytes)){
+    const out=await env.AI.run(WHISPER,{audio:toB64(part.bytes),task:"transcribe",vad_filter:false,condition_on_previous_text:false});
+    const segs=Array.isArray(out?.segments)?out.segments:[];
+    if(segs.length){for(const x of segs)pieces.push({sec:part.startSec+(Number(x.start)||0),text:String(x.text||"")});end=part.startSec+(Number(segs.at(-1).end)||0);}
+    else if(out?.text){pieces.push({sec:part.startSec,text:String(out.text)});end=part.startSec+60;}
+  }
   if(!pieces.length)throw new Error("whisper empty");
+  const dur=Number(data?.videoDetails?.lengthSeconds)||0;
+  if(dur>90&&end&&end<dur*0.75)throw new Error("whisper partial");
   return pieces;
 }
 async function linkSegments(env,url){
   const id=videoId(url);if(!id)throw new Error("bad link");
   const data=await ytPlayer(id);
   const dur=Number(data?.videoDetails?.lengthSeconds)||0;
+  const tracks=data?.captions?.playerCaptionsTracklistRenderer?.captionTracks||[];
+  const human=tracks.some(t=>!t.kind);
+  const steps=human?[()=>captionPieces(data),()=>audioPieces(env,data)]:[()=>audioPieces(env,data),()=>captionPieces(data)];
   let pieces=null;
-  try{pieces=await captionPieces(data);}catch{pieces=null;}
-  if(!pieces)pieces=await audioPieces(env,data);
+  for(const step of steps){try{pieces=await step();break;}catch(e){console.error("link step:",e?.message);}}
+  if(!pieces)throw new Error("no transcript");
   return {segments:groupSegments(pieces),durationSec:dur};
 }
 export async function onRequestPost({request,env}){
@@ -140,32 +176,61 @@ export async function onRequestPost({request,env}){
     const keepalive=setInterval(()=>{try{controller.enqueue(enc.encode(": keepalive\n\n"));}catch{}},6000);
     try{
       send({stage:"transcript",progress:20,note:"Transcript-ka waa diyaar, turjumaadda ayaa bilaabmaysa…"});
-      const context=rawSegments.map(s=>`${s.time} ${s.text}`).join("\n").slice(0,6000);
-      const batches=[];for(let i=0;i<rawSegments.length;i+=8)batches.push({start:i,items:rawSegments.slice(i,i+8)});
+      const context=rawSegments.map(s=>`${s.time} ${s.text}`).join("\n").slice(0,24000);
+      // One shared name list so every batch spells names and genders the same way.
+      let glossary="";
+      try{
+        const g=await generateJson(env,`Read this transcript. List every person, place and organisation name, how to write it as pronounced in Somali, and for people the gender and relationship if the transcript shows it.\n${context}\nReturn ONLY JSON: {"names":[{"source":"","somali":"","note":""}]}`,{validate:o=>Array.isArray(o?.names)?null:"bad"});
+        glossary=g.names.slice(0,80).map(n=>`${n.source} = ${n.somali} ${n.note||""}`).join("\n");
+      }catch{/* translate without it */}
+      const SIZE=8;
+      const batches=[];for(let i=0;i<rawSegments.length;i+=SIZE)batches.push({start:i,items:rawSegments.slice(i,i+SIZE)});
+      const clean=(t)=>normalizeSomali(String(t||"").replace(/[\[(]\d{1,3}:\d{2}(:\d{2})?[\])]/g,"").replace(/\s{2,}/g," "));
+      // Every id must come back exactly once; nothing may be skipped.
+      const check=(count)=>(o)=>{
+        if(!o||!Array.isArray(o.items)||o.items.length!==count)return "count";
+        for(let i=1;i<=count;i++){const t=String(o.items.find(x=>Number(x?.id)===i)?.somali||"").trim();if(!t||hasForeignLeak(t))return "bad item";}
+        return null;};
+      const quality=(input)=>(o)=>{
+        for(const s of input){
+          const t=String(o.items.find(x=>Number(x.id)===s.id)?.somali||"");
+          if(/\d/.test(t))return `item ${s.id} contains digits; write numbers as Somali words`;
+          if(s.source.length>80&&t.length<s.source.length*0.55)return `item ${s.id} is much shorter than the source; translate every sentence`;
+        }
+        return null;};
+      const pick=(o,id)=>clean(o.items.find(x=>Number(x.id)===id).somali);
+      const head=`${SOMALI_RULES}\nNAMES (use exactly):\n${glossary}\n`;
+      // Translate a group; if the model drops items, split the group and retry.
+      const translateGroup=async(items)=>{
+        const input=items.map((s,k)=>({id:k+1,time:s.time,source:s.text}));
+        try{
+          const out=await generateJson(env,`You are an expert Somali translator and narrator.\n${head}FULL STORY CONTEXT (for reference only):\n${context}\nTranslate EVERY item completely. Return exactly ${items.length} items with the same ids.\nINPUT: ${JSON.stringify(input)}\nReturn ONLY JSON: {"items":[{"id":1,"somali":"..."}]}`,{validate:check(items.length),soft:quality(input)});
+          return input.map(x=>pick(out,x.id));
+        }catch(e){
+          if(items.length===1)throw e;
+          const mid=Math.ceil(items.length/2);
+          return [...await translateGroup(items.slice(0,mid)),...await translateGroup(items.slice(mid))];
+        }
+      };
       const translated=new Array(rawSegments.length);let doneBatches=0;
       const oneBatch=async({start,items})=>{
-        const input=items.map((s,k)=>({id:k+1,time:s.time,source:s.text}));
-        const prompt=`You are SP AGENT, a master Somali Movie Recap translator and native storyteller.\n${SOMALI_RULES}\nFULL STORY CONTEXT (names, gender, family roles stay exact):\n${context}\nTASK: Translate EVERY item into fluent, accurate, natural Af-Soomaali narration. Return EXACTLY ${items.length} items, same order, matching id and time. Do NOT merge, skip, summarize or drop any sentence. Nothing removed, nothing added. Natural flowing voice-over, never repeat same noun every sentence. Gender agreement every verb/pronoun. NEVER Arabic/English sentences/Chinese/invented words. Timestamps are timing only, never part of the spoken text.\nINPUT: ${JSON.stringify(input)}\nReturn ONLY valid JSON: {"items":[{"id":1,"time":"[00:00]","somali":"..."}]}`;
-        const out=await generateJson(env,prompt,{validate:(o)=>{
-          if(!o||!Array.isArray(o.items)||o.items.length!==items.length)return "count";
-          for(const it of o.items){const t=String(it?.somali||"").trim();if(t.length<3||hasForeignLeak(t))return "bad item";}
-          return null;}});
-        items.forEach((s,k)=>{translated[start+k]={time:s.time,sec:s.sec,text:normalizeSomali(String(out.items[k]?.somali||"").replace(/^\s*\[\d{1,2}:\d{2}\]\s*/,""))};});
+        const texts=await translateGroup(items);
+        items.forEach((s,k)=>{translated[start+k]={time:s.time,sec:s.sec,text:texts[k]};});
         doneBatches++;
-        send({stage:"translate",progress:20+Math.round((doneBatches/batches.length)*64),note:`Turjumaadda Af-Soomaali: qaybta ${doneBatches}/${batches.length} waa diyaar…`,partial:translated.filter(Boolean).map(s=>`${s.time} ${s.text}`).join("\n\n")});
+        send({stage:"translate",progress:20+Math.round((doneBatches/batches.length)*55),note:`Turjumaadda Af-Soomaali: qaybta ${doneBatches}/${batches.length} waa diyaar…`,partial:translated.filter(Boolean).map(s=>`${s.time} ${s.text}`).join("\n\n")});
       };
       for(let i=0;i<batches.length;i+=3)await Promise.all(batches.slice(i,i+3).map(oneBatch));
-      send({stage:"polish",progress:88,note:"Naxwaha iyo fasiixnimada Af-Soomaaliga ayaa la hubinayaa…"});
-      let finalSegments=translated;
-      try{
-        const draft=translated.map((s,i)=>({id:i+1,time:s.time,somali:s.text}));
-        const prompt=`You are a strict native Somali language editor proofreading a Movie Recap narration. Fix EVERY grammar, gender-agreement, spelling and awkward-word error WITHOUT deleting information or changing meaning:\n${SOMALI_RULES}\nReturn EXACTLY ${draft.length} items, same id/time order, no non-Somali script. Timestamps are timing only, never spoken.\nDRAFT: ${JSON.stringify(draft)}\nReturn ONLY valid JSON: {"items":[{"id":1,"time":"[00:00]","somali":"..."}]}`;
-        const out=await generateJson(env,prompt,{maxTokens:8192,validate:(o)=>{
-          if(!o||!Array.isArray(o.items)||o.items.length!==draft.length)return "count";
-          for(const it of o.items){const t=String(it?.somali||"").trim();if(t.length<3||hasForeignLeak(t))return "bad";}
-          return null;}});
-        finalSegments=translated.map((s,i)=>({...s,text:normalizeSomali(String(out.items[i]?.somali||s.text).replace(/^\s*\[\d{1,2}:\d{2}\]\s*/,""))}));
-      }catch{/* keep translation */}
+      send({stage:"polish",progress:78,note:"Naxwaha iyo macnaha ayaa lala barbardhigayaa asalka…"});
+      // Proofread in small groups, side by side with the source text.
+      const finalSegments=translated.map(s=>({...s}));
+      const polish=async({start,items})=>{
+        const input=items.map((s,k)=>({id:k+1,source:s.text,somali:translated[start+k].text}));
+        try{
+          const out=await generateJson(env,`You are a strict native Somali editor. Compare each "somali" with its "source". Restore anything missing, remove anything added, fix wrong meaning, names, gender, grammar and spelling. If an item is already correct, return it unchanged.\n${head}Return exactly ${items.length} items with the same ids.\nINPUT: ${JSON.stringify(input)}\nReturn ONLY JSON: {"items":[{"id":1,"somali":"..."}]}`,{validate:check(items.length),soft:quality(input)});
+          input.forEach((x,k)=>{finalSegments[start+k].text=pick(out,x.id);});
+        }catch{/* keep the first translation for this group */}
+      };
+      for(let i=0;i<batches.length;i+=3)await Promise.all(batches.slice(i,i+3).map(polish));
       const script=finalSegments.map(s=>`${s.time} ${s.text}`).join("\n\n");
       send({stage:"done",progress:100,done:true,duration:fmtMMSS(totalDur),durationSec:totalDur,script,segments:finalSegments});
       try{controller.enqueue(enc.encode("data: [DONE]\n\n"));}catch{}
