@@ -202,8 +202,7 @@ export async function onRequestPost({request,env}){
     if(!rawSegments.length)return json({error:"Linkigan qoraalkiisa lama heli karo. Fadlan soo geli faylka muuqaalka."},400);
   }else if(body.url)return json({error:"Linkigan lama akhrin karo. Fadlan soo geli faylka muuqaalka."},400);
   else return json({error:"Soo geli muuqaal ama link."},400);
-  rawSegments=rawSegments.map(s=>({sec:Math.max(0,Math.floor(Number(s.sec)||0)),text:String(s.text||"").trim()})).filter(s=>s.text).sort((a,b)=>a.sec-b.sec).map(s=>({...s,time:fmtTag(s.sec)}));
-  if(rawSegments.length){rawSegments[0].sec=0;rawSegments[0].time="[00:00]";}
+  rawSegments=rawSegments.map(s=>({sec:Math.max(0,Math.round((Number(s.sec)||0)*10)/10),text:String(s.text||"").trim()})).filter(s=>s.text).sort((a,b)=>a.sec-b.sec).map(s=>({...s,time:fmtTag(s.sec)}));
   const totalDur=durationSec>0?durationSec:(linkDur||((rawSegments.at(-1)?.sec||0)+10));
   const enc=new TextEncoder();
   const stream=new ReadableStream({async start(controller){
@@ -220,7 +219,7 @@ export async function onRequestPost({request,env}){
       }catch{/* translate without it */}
       const SIZE=8;
       const batches=[];for(let i=0;i<rawSegments.length;i+=SIZE)batches.push({start:i,items:rawSegments.slice(i,i+SIZE)});
-      const clean=(t)=>normalizeSomali(String(t||"").replace(/[\[(]\d{1,3}:\d{2}(:\d{2})?[\])]/g,"").replace(/\s{2,}/g," "));
+      const clean=(t)=>normalizeSomali(String(t||"").replace(/[\[(]\d{1,3}:\d{2}(:\d{2})?(\.\d)?[\])]/g,"").replace(/\s{2,}/g," "));
       // Every id must come back exactly once; nothing may be skipped.
       const check=(count)=>(o)=>{
         if(!o||!Array.isArray(o.items)||o.items.length!==count)return "count";

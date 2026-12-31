@@ -24,7 +24,7 @@ const GLOSS=[[/sabskaraayb u sameeya/gi,"sabskaraayb u saara"],[/sabskaraayb u s
 export function normalizeSomali(raw){let s=String(raw||"").trim();for(const[re,r]of GLOSS)s=s.replace(re,r);return s;}
 export function isAllowedYouTube(raw){try{const u=new URL(String(raw||"").trim());return u.protocol==="https:"&&["youtube.com","www.youtube.com","m.youtube.com","youtu.be"].includes(u.hostname.toLowerCase());}catch{return false;}}
 export const parseMMSS=(raw)=>{const p=String(raw||"").replace(/[\[\]()]/g,"").trim().split(":").map(n=>parseFloat(n)||0);return Math.max(0,Math.round(p.reduce((a,b)=>a*60+b,0)));};
-export const fmtTag=(sec)=>{const s=Math.max(0,Math.floor(sec||0));return `[${String(Math.floor(s/60)).padStart(2,"0")}:${String(s%60).padStart(2,"0")}]`;};
+export const fmtTag=(sec)=>{const t=Math.max(0,Math.round((sec||0)*10)),s=Math.floor(t/10),d=t%10;return `[${String(Math.floor(s/60)).padStart(2,"0")}:${String(s%60).padStart(2,"0")}${d?"."+d:""}]`;};
 export const fmtMMSS=(sec)=>{const s=Math.max(0,Math.round(sec||0));return `${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`;};
 export const b64urlEncode=(obj)=>{const bytes=new TextEncoder().encode(JSON.stringify(obj));let bin="";for(let i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return btoa(bin).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");};
 export const b64urlDecode=(s)=>{const bin=atob(s.replace(/-/g,"+").replace(/_/g,"/"));const bytes=Uint8Array.from(bin,c=>c.charCodeAt(0));return JSON.parse(new TextDecoder().decode(bytes));};
@@ -71,5 +71,5 @@ export function groupSegments(pieces){
     if(!cur||sentenceDone||sec-cur.sec>=5){cur={sec,text};segs.push(cur);}
     else cur.text+=" "+text;
   }
-  return segs.map(s=>({sec:Math.floor(s.sec),time:fmtTag(s.sec),text:s.text}));
+  return segs.map(s=>({sec:Math.round(s.sec*10)/10,time:fmtTag(s.sec),text:s.text}));
 }
