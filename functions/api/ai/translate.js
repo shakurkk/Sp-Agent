@@ -153,6 +153,35 @@ async function linkSegments(env,url){
   if(!pieces)throw new Error("no transcript");
   return {segments:groupSegments(pieces),durationSec:dur};
 }
+
+// Public no-key transcript service (different network than Cloudflare,
+// which YouTube blocks). Browser sends segments first; this is server fallback.
+async function publicTranscript(url){
+  const id=videoId(url);if(!id)throw new Error("bad link");
+  const watch=`https://www.youtube.com/watch?v=${id}`;
+  const parseText=(t)=>{const out=[];for(const m of String(t).matchAll(/\[(\d+):(\d{2})(?::(\d{2}))?\]\s*([^\n]+)/g)){
+    const sec=m[3]?Number(m[1])*3600+Number(m[2])*60+Number(m[3]):Number(m[1])*60+Number(m[2]);
+    const text=m[4].replace(/\[[^\]]*\]/g," ").replace(/\s+/g," ").trim();if(text)out.push({sec,text});}return out;};
+  for(const endpoint of [
+    `https://vid2context.com/api/v1/context?url=${encodeURIComponent(watch)}`,
+    `https://vid2context.com/api/v1/transcript?url=${encodeURIComponent(watch)}&timestamps=1`,
+  ]){
+    try{
+      const res=await fetch(endpoint,{headers:{"User-Agent":"Mozilla/5.0"}});
+      if(!res.ok)continue;
+      const raw=await res.text();let pieces=[],dur=0;
+      try{const j=JSON.parse(raw);dur=Number(j?.metadata?.durationSec)||0;const tr=j?.transcript;
+        const arr=tr?.segments||tr?.cues||tr?.items||j?.segments;
+        if(Array.isArray(arr))pieces=arr.map(x=>({sec:Number(x.startSec??x.start??x.sec??x.offset??0),text:String(x.text||"").replace(/\[[^\]]*\]/g," ").trim()})).filter(x=>x.text);
+        if(!pieces.length&&typeof tr?.text==="string")pieces=parseText(tr.text);
+        if(!pieces.length&&typeof tr==="string")pieces=parseText(tr);
+      }catch{pieces=parseText(raw);}
+      if(pieces.length>=2)return{segments:groupSegments(pieces),durationSec:dur};
+    }catch{}
+  }
+  throw new Error("public transcript");
+}
+
 export async function onRequestPost({request,env}){
   if(!env.OPENAI_API_KEY)return noAI();
   let body;try{body=await request.json();}catch{return json({error:"Codsigu waa qaldan yahay."},400);}
@@ -162,7 +191,10 @@ export async function onRequestPost({request,env}){
     try{rawSegments=b64urlDecode(body.uploadId).segments;}catch{return json({error:"Faylka lama helin. Mar kale soo geli."},400);}
     if(!Array.isArray(rawSegments)||!rawSegments.length)return json({error:"Transcript lama helin. Mar kale soo geli."},400);
   }else if(body.url&&isAllowedYouTube(body.url)){
-    try{const c=await linkSegments(env,body.url.trim());rawSegments=c.segments;linkDur=c.durationSec;}
+    if(Array.isArray(body.segments)&&body.segments.length>=2){
+      rawSegments=groupSegments(body.segments.map(x=>({sec:Number(x.sec)||0,text:String(x.text||"")})));
+      linkDur=durationSec;
+    }else try{const c=await publicTranscript(body.url.trim()).catch(()=>linkSegments(env,body.url.trim()));rawSegments=c.segments;linkDur=c.durationSec;}
     catch{return json({error:"Linkigan qoraalkiisa lama heli karo. Fadlan soo geli faylka muuqaalka."},400);}
     if(!rawSegments.length)return json({error:"Linkigan qoraalkiisa lama heli karo. Fadlan soo geli faylka muuqaalka."},400);
   }else if(body.url)return json({error:"Linkigan lama akhrin karo. Fadlan soo geli faylka muuqaalka."},400);
