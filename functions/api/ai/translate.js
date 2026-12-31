@@ -164,6 +164,8 @@ async function publicTranscript(url){
     const text=m[4].replace(/\[[^\]]*\]/g," ").replace(/\s+/g," ").trim();if(text)out.push({sec,text});}return out;};
   for(const endpoint of [
     `https://youtubetextconverter.com/api/public/v1/transcript?url=${encodeURIComponent(watch)}&format=json&lang=en`,
+    `https://youtubetextconverter.com/api/public/v1/transcript?url=${encodeURIComponent(watch)}&format=json&lang=en`,
+    `https://youtubetextconverter.com/api/public/v1/transcript?url=${encodeURIComponent(watch)}&format=json&lang=en`,
     `https://vid2context.com/api/v1/context?url=${encodeURIComponent(watch)}`,
     `https://vid2context.com/api/v1/transcript?url=${encodeURIComponent(watch)}&timestamps=1`,
   ]){
