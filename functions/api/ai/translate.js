@@ -204,6 +204,14 @@ export async function onRequestPost({request,env}){
   else return json({error:"Soo geli muuqaal ama link."},400);
   rawSegments=rawSegments.map(s=>({sec:Math.max(0,Math.round((Number(s.sec)||0)*10)/10),text:String(s.text||"").trim()})).filter(s=>s.text).sort((a,b)=>a.sec-b.sec).map(s=>({...s,time:fmtTag(s.sec)}));
   const totalDur=durationSec>0?durationSec:(linkDur||((rawSegments.at(-1)?.sec||0)+10));
+  // True resume: client may send already-translated segments {sec,text}
+  // from a stopped run. Matching is by exact segment start second;
+  // those segments are kept as-is and never retranslated.
+  const resumeMap=new Map();
+  if(Array.isArray(body.resume))for(const r of body.resume){
+    const sec=Math.round((Number(r?.sec)||0)*10)/10, text=String(r?.text||"").trim();
+    if(text&&rawSegments.some(x=>x.sec===sec))resumeMap.set(sec,text);
+  }
   const enc=new TextEncoder();
   const stream=new ReadableStream({async start(controller){
     const send=(obj)=>{try{controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`));}catch{}};
@@ -213,12 +221,16 @@ export async function onRequestPost({request,env}){
       const context=rawSegments.map(s=>`${s.time} ${s.text}`).join("\n").slice(0,24000);
       // One shared name list so every batch spells names and genders the same way.
       let glossary="";
-      try{
+      const missingCount=rawSegments.filter(x=>!resumeMap.has(x.sec)).length;
+      if(missingCount)try{
         const g=await generateJson(env,`Read this transcript. List every person, place and organisation name, how to write it as pronounced in Somali, and for people the gender and relationship if the transcript shows it.\n${context}\nReturn ONLY JSON: {"names":[{"source":"","somali":"","note":""}]}`,{validate:o=>Array.isArray(o?.names)?null:"bad"});
         glossary=g.names.slice(0,80).map(n=>`${n.source} = ${n.somali} ${n.note||""}`).join("\n");
       }catch{/* translate without it */}
       const SIZE=8;
-      const batches=[];for(let i=0;i<rawSegments.length;i+=SIZE)batches.push({start:i,items:rawSegments.slice(i,i+SIZE)});
+      const batches=[];for(let i=0;i<rawSegments.length;i+=SIZE){
+        const items=rawSegments.slice(i,i+SIZE).map((x,k)=>({...x,idx:i+k})).filter(x=>!resumeMap.has(x.sec));
+        if(items.length)batches.push({start:i,items});
+      }
       const clean=(t)=>normalizeSomali(String(t||"").replace(/[\[(]\d{1,3}:\d{2}(:\d{2})?(\.\d)?[\])]/g,"").replace(/\s{2,}/g," "));
       // Every id must come back exactly once; nothing may be skipped.
       const check=(count)=>(o)=>{
@@ -247,10 +259,12 @@ export async function onRequestPost({request,env}){
           return [...await translateGroup(items.slice(0,mid)),...await translateGroup(items.slice(mid))];
         }
       };
-      const translated=new Array(rawSegments.length);let doneBatches=0;
+      const translated=rawSegments.map(x=>resumeMap.has(x.sec)?{time:x.time,sec:x.sec,text:resumeMap.get(x.sec)}:undefined);
+      let doneBatches=0;
+      if(resumeMap.size)send({stage:"translate",progress:20,note:`Halkii uu joogsaday ayaa laga sii socdaa: ${resumeMap.size} qaybood waa diyaar, ${missingCount} ayaa haray…`,partial:translated.filter(Boolean).map(x=>`${x.time} ${x.text}`).join("\n\n")});
       const oneBatch=async({start,items})=>{
         const texts=await translateGroup(items);
-        items.forEach((s,k)=>{translated[start+k]={time:s.time,sec:s.sec,text:texts[k]};});
+        items.forEach((s,k)=>{translated[s.idx]={time:s.time,sec:s.sec,text:texts[k]};});
         doneBatches++;
         send({stage:"translate",progress:20+Math.round((doneBatches/batches.length)*55),note:`Turjumaadda Af-Soomaali: qaybta ${doneBatches}/${batches.length} waa diyaar…`,partial:translated.filter(Boolean).map(s=>`${s.time} ${s.text}`).join("\n\n")});
       };
@@ -259,10 +273,10 @@ export async function onRequestPost({request,env}){
       // Proofread in small groups, side by side with the source text.
       const finalSegments=translated.map(s=>({...s}));
       const polish=async({start,items})=>{
-        const input=items.map((s,k)=>({id:k+1,source:s.text,somali:translated[start+k].text}));
+        const input=items.map((s,k)=>({id:k+1,source:s.text,somali:translated[s.idx].text}));
         try{
           const out=await generateJson(env,`You are a strict native Somali editor. Compare each "somali" with its "source". Restore anything missing, remove anything added, fix wrong meaning, names, gender, grammar and spelling. If an item is already correct, return it unchanged.\n${head}Return exactly ${items.length} items with the same ids.\nINPUT: ${JSON.stringify(input)}\nReturn ONLY JSON: {"items":[{"id":1,"somali":"..."}]}`,{validate:check(items.length),soft:quality(input)});
-          input.forEach((x,k)=>{finalSegments[start+k].text=pick(out,x.id);});
+          input.forEach((x,k)=>{finalSegments[items[k].idx].text=pick(out,x.id);});
         }catch{/* keep the first translation for this group */}
       };
       for(let i=0;i<batches.length;i+=3)await Promise.all(batches.slice(i,i+3).map(polish));

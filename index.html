@@ -516,11 +516,31 @@ document.addEventListener("input",function(e){var t=e.target;if(t===linkInput())
 document.addEventListener("click",function(e){var b=e.target.closest?e.target.closest("button"):null;if(!b)return;var tx=(b.textContent||"").trim();if(tx.indexOf("Muuse")===0)save({voice:"Muuse"});if(tx.indexOf("Ubax")===0)save({voice:"Ubax"});if(tx==="YouTube"||tx==="Fayl muuqaal")save({tab:tx})},true);
 setInterval(function(){var li=linkInput(),sb=scriptBox();var p={};if(li&&li.value)p.link=li.value;if(sb&&sb.value)p.script=sb.value;if(p.link||p.script)save(p)},3000);
 var bar=null;
-function ensureBar(){if(bar&&document.body.contains(bar))return bar;bar=document.createElement("button");bar.id="sp-retry-bar";bar.type="button";bar.innerHTML='<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-4px;margin-right:8px"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>Mar kale isku day';bar.style.cssText="position:fixed;left:16px;right:16px;bottom:16px;z-index:9998;background:#0252D9;color:#fff;border:0;border-radius:999px;padding:16px;font-size:17px;font-weight:700;box-shadow:0 8px 24px rgba(2,82,217,.35);display:none";bar.onclick=function(){var d=load();var li=linkInput();if(d.link&&li&&!li.value)setVal(li,d.link);setTimeout(function(){var r=findRun();if(r){bar.style.display="none";r.click()}else{location.reload()}},350)};document.body.appendChild(bar);return bar}
+function ensureBar(){if(bar&&document.body.contains(bar))return bar;bar=document.createElement("button");bar.id="sp-retry-bar";bar.type="button";bar.innerHTML='<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-4px;margin-right:8px"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>Mar kale isku day';bar.style.cssText="position:fixed;left:16px;right:16px;bottom:16px;z-index:9998;background:#0252D9;color:#fff;border:0;border-radius:999px;padding:16px;font-size:17px;font-weight:700;box-shadow:0 8px 24px rgba(2,82,217,.35);display:none";bar.onclick=function(){try{sessionStorage.setItem("sp_resume_once","1")}catch(e){}var d=load();var li=linkInput();if(d.link&&li&&!li.value)setVal(li,d.link);setTimeout(function(){var r=findRun();if(r){bar.style.display="none";r.click()}else{location.reload()}},350)};document.body.appendChild(bar);return bar}
 function tick(){restore();var d=load();var toast=document.body.innerText||"";var failed=/ma jawaabin|lama dhammaystiri karin|waa buuxaa|khalad|joogsaday/i.test(toast.slice(0,4000));var hasLink=!!(d.link||(linkInput()&&linkInput().value));var show=hasLink&&!findRun()&&!findStop()&&(failed||document.querySelector("#sp-retry-bar")&&bar.style.display!=="none");if(failed&&hasLink&&!findStop())ensureBar().style.display="flex";ensureBar().style.alignItems="center";ensureBar().style.justifyContent="center";else if(findRun()||findStop()){if(bar)bar.style.display="none"}}
 new MutationObserver(function(){tick()}).observe(document.documentElement,{childList:true,subtree:true});
 setInterval(tick,1500);window.addEventListener("load",function(){setTimeout(restore,600);setTimeout(restore,2000)});
 })();
+
+// True resume: on retry, send already-translated segments so the
+// server keeps them and generates only the missing ones.
+var realFetch2=window.fetch.bind(window);
+window.fetch=function(input,init){
+  try{
+    var url=typeof input==="string"?input:(input&&input.url)||"";
+    if(url.indexOf("/api/ai/translate")>=0&&sessionStorage.getItem("sp_resume_once")==="1"){
+      sessionStorage.removeItem("sp_resume_once");
+      var d=load(),script=(scriptBox()&&scriptBox().value)||d.script||"";
+      var resume=[],re=/\[(\d+):(\d{2})(?:\.(\d))?\]\s*([^\[]+?)(?=\n\s*\[|$)/g,m;
+      while((m=re.exec(script))){var sec=Number(m[1])*60+Number(m[2])+(m[3]?Number(m[3])/10:0);var text=m[4].replace(/\s+/g," ").trim();if(text)resume.push({sec:sec,text:text});}
+      if(resume.length&&init&&typeof init.body==="string"){
+        var body=JSON.parse(init.body);body.resume=resume;
+        init=Object.assign({},init,{body:JSON.stringify(body)});
+      }
+    }
+  }catch(e){}
+  return realFetch2(input,init);
+};
 </script>
 </body>
 </html>
