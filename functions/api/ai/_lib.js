@@ -42,16 +42,16 @@ export async function generateJson(env,prompt,{validate,soft,maxTokens=16000}={}
           headers:{"Content-Type":"application/json","Authorization":"Bearer "+env.OPENAI_API_KEY},
           body:JSON.stringify({model,messages:[{role:"system",content:"You answer with ONLY valid JSON, no markdown, no explanation."},{role:"user",content:prompt+note}],max_completion_tokens:maxTokens,response_format:{type:"json_object"}}),
         });
-        if(!res.ok){lastErr=busy(res.status);if(res.status===429||res.status>=500){await new Promise(r=>setTimeout(r,4000*(attempt+1)));continue;}break;}
+        if(!res.ok){lastErr=busy(res.status);if(res.status===429||res.status>=500){await new Promise(r=>setTimeout(r,[2000,4000,8000][attempt]||8000));continue;}break;}
         const data=await res.json();
         const raw=String(data?.choices?.[0]?.message?.content||"");
         const parsed=JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/i,""));
         const problem=validate?validate(parsed):null;
-        if(problem){lastErr=busy();continue;}
+        if(problem){lastErr=busy();await new Promise(r=>setTimeout(r,[2000,4000,8000][attempt]||8000));continue;}
         const weak=soft?soft(parsed):null;
         if(weak){fallback=parsed;note="\nYour previous answer had this problem, fix it: "+weak;continue;}
         return parsed;
-      }catch{lastErr=busy();}
+      }catch{lastErr=busy();await new Promise(r=>setTimeout(r,[2000,4000,8000][attempt]||8000));}
     }
   }
   if(fallback)return fallback;

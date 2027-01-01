@@ -500,5 +500,27 @@ html,body{background:#F8F9FA !important}
 })();
 </script>
 <!-- SP MENU (dhammaad) -->
-<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js')</script></body>
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js')</script><script id="sp-resume-v1">
+(function(){
+var KEY="sp_agent_resume_v1";
+function load(){try{return JSON.parse(localStorage.getItem(KEY)||"{}")}catch(e){return{}}}
+function save(p){try{var d=load();for(var k in p)d[k]=p[k];d.at=Date.now();localStorage.setItem(KEY,JSON.stringify(d))}catch(e){}}
+function linkInput(){return document.querySelector('input[placeholder*="youtube.com"]')}
+function scriptBox(){return document.querySelector('textarea[placeholder*="Qoraalkaaga"]')}
+function setVal(el,v){if(!el||!v||el.value===v)return;var proto=el.tagName==="TEXTAREA"?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;var d=Object.getOwnPropertyDescriptor(proto,"value");if(d&&d.set)d.set.call(el,v);else el.value=v;el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}))}
+function findRun(){var bs=[].slice.call(document.querySelectorAll("button"));return bs.filter(function(b){return /^(Run|Mar kale isku day)$/.test((b.textContent||"").trim())&&b.offsetParent!==null})[0]}
+function findStop(){var bs=[].slice.call(document.querySelectorAll("button"));return bs.filter(function(b){return /^(Stop|Jooji)$/.test((b.textContent||"").trim())&&b.offsetParent!==null})[0]}
+var restored=false;
+function restore(){if(restored)return;var d=load();var li=linkInput(),sb=scriptBox();if(d.link&&li)setVal(li,d.link);if(d.script&&sb&&!sb.value)setVal(sb,d.script);if(d.voice){var bs=[].slice.call(document.querySelectorAll("button"));var vb=bs.filter(function(b){return (b.textContent||"").indexOf(d.voice)===0})[0];if(vb&&vb.getAttribute("aria-pressed")!=="true")vb.click()}if(d.tab){var ts=[].slice.call(document.querySelectorAll('[role="tab"],button'));var tb=ts.filter(function(b){return (b.textContent||"").trim()===d.tab})[0];if(tb)tb.click()}if(li||sb)restored=true}
+document.addEventListener("input",function(e){var t=e.target;if(t===linkInput())save({link:t.value});if(t===scriptBox())save({script:t.value})},true);
+document.addEventListener("click",function(e){var b=e.target.closest?e.target.closest("button"):null;if(!b)return;var tx=(b.textContent||"").trim();if(tx.indexOf("Muuse")===0)save({voice:"Muuse"});if(tx.indexOf("Ubax")===0)save({voice:"Ubax"});if(tx==="YouTube"||tx==="Fayl muuqaal")save({tab:tx})},true);
+setInterval(function(){var li=linkInput(),sb=scriptBox();var p={};if(li&&li.value)p.link=li.value;if(sb&&sb.value)p.script=sb.value;if(p.link||p.script)save(p)},3000);
+var bar=null;
+function ensureBar(){if(bar&&document.body.contains(bar))return bar;bar=document.createElement("button");bar.id="sp-retry-bar";bar.type="button";bar.textContent="Mar kale isku day";bar.style.cssText="position:fixed;left:16px;right:16px;bottom:16px;z-index:9998;background:#0252D9;color:#fff;border:0;border-radius:999px;padding:16px;font-size:17px;font-weight:700;box-shadow:0 8px 24px rgba(2,82,217,.35);display:none";bar.onclick=function(){var d=load();var li=linkInput();if(d.link&&li&&!li.value)setVal(li,d.link);setTimeout(function(){var r=findRun();if(r){bar.style.display="none";r.click()}else{location.reload()}},350)};document.body.appendChild(bar);return bar}
+function tick(){restore();var d=load();var toast=document.body.innerText||"";var failed=/ma jawaabin|lama dhammaystiri karin|waa buuxaa|khalad|joogsaday/i.test(toast.slice(0,4000));var hasLink=!!(d.link||(linkInput()&&linkInput().value));var show=hasLink&&!findRun()&&!findStop()&&(failed||document.querySelector("#sp-retry-bar")&&bar.style.display!=="none");if(failed&&hasLink&&!findStop())ensureBar().style.display="block";else if(findRun()||findStop()){if(bar)bar.style.display="none"}}
+new MutationObserver(function(){tick()}).observe(document.documentElement,{childList:true,subtree:true});
+setInterval(tick,1500);window.addEventListener("load",function(){setTimeout(restore,600);setTimeout(restore,2000)});
+})();
+</script>
+</body>
 </html>
