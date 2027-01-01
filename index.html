@@ -413,9 +413,15 @@ html,body{background:#F8F9FA !important}
       try{
         send({note:'⏳ Google AI Studio-gaaga ayaa turjumaya…'});
         var parts=source(b);
-        parts.push({text:'You are an expert Somali translator and narrator. Translate EVERYTHING spoken in the source above into Somali, in order, split into sentence-level segments, each with the time it starts as "MM:SS".\n'+RULES+'\nReturn ONLY JSON: {"segments":[{"time":"00:00","text":"..."}]}'});
+        var resume=Array.isArray(b.resume)?b.resume.filter(function(r){return r&&r.text}):[];
+        var resumeNote=resume.length?('ALREADY DONE segments below are finished. Do NOT retranslate, change or repeat them. Translate ONLY the parts of the source not covered by them, and return ONLY those new segments.\nALREADY DONE:\n'+resume.map(function(r){return stamp(Math.floor(r.sec/60)+':'+String(Math.floor(r.sec%60)).padStart(2,'0'))+' '+r.text}).join('\n')+'\n'):'';
+        if(resume.length)send({note:'Halkii uu joogsaday ayaa laga sii socdaa: '+resume.length+' qaybood waa diyaar…'});
+        parts.push({text:'You are an expert Somali translator and narrator. Translate EVERYTHING spoken in the source above into Somali, in order, split into sentence-level segments, each with the time it starts as "MM:SS".\n'+resumeNote+RULES+'\nReturn ONLY JSON: {"segments":[{"time":"00:00","text":"..."}]}'});
         var o=await ask(parts,signal);
-        var script=(o.segments||[]).filter(function(s){return s&&s.text}).map(function(s){return stamp(s.time)+' '+String(s.text).trim()}).join('\n\n');
+        var byStamp={};
+        resume.forEach(function(r){byStamp[stamp(Math.floor(r.sec/60)+':'+String(Math.floor(r.sec%60)).padStart(2,'0'))]=String(r.text).trim()});
+        (o.segments||[]).filter(function(s){return s&&s.text}).forEach(function(s){var k=stamp(s.time);if(!byStamp[k])byStamp[k]=String(s.text).trim()});
+        var script=Object.keys(byStamp).sort().map(function(k){return k+' '+byStamp[k]}).join('\n\n');
         if(!script)throw fail(500,'Wax hadal ah lama helin. Muuqaal kale isku day.');
         send({done:true,script:script,durationSec:b.durationSec||0});
       }catch(e){send({error:e.status?e.message:friendly(0)})}
@@ -505,6 +511,12 @@ html,body{background:#F8F9FA !important}
 </script>
 <!-- SP MENU (dhammaad) -->
 <script>if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js')</script><script id="sp-resume-v1">
+/* SP AGENT Run/Stop/Regenerate workflow (Shakur amar 2027-01-01):
+   - Link/file + working  -> RUN + red STOP + progress indicator visible.
+   - Error / stopped      -> RUN/STOP gone, REGENERATE in their place.
+   - Script ready         -> RUN, STOP, REGENERATE all hidden; script kept.
+   - REGENERATE           -> true resume only: completed segments are sent
+                             back and kept, only the missing part is made. */
 (function(){
 var KEY="sp_agent_resume_v1";
 function load(){try{return JSON.parse(localStorage.getItem(KEY)||"{}")}catch(e){return{}}}
@@ -512,39 +524,203 @@ function save(p){try{var d=load();for(var k in p)d[k]=p[k];d.at=Date.now();local
 function linkInput(){return document.querySelector('input[placeholder*="youtube.com"]')}
 function scriptBox(){return document.querySelector('textarea[placeholder*="Qoraalkaaga"]')}
 function setVal(el,v){if(!el||!v||el.value===v)return;var proto=el.tagName==="TEXTAREA"?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;var d=Object.getOwnPropertyDescriptor(proto,"value");if(d&&d.set)d.set.call(el,v);else el.value=v;el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}))}
-function findRun(){var bs=[].slice.call(document.querySelectorAll("button"));return bs.filter(function(b){return /^(Run|Mar kale isku day)$/.test((b.textContent||"").trim())&&b.offsetParent!==null})[0]}
-function findStop(){var bs=[].slice.call(document.querySelectorAll("button"));return bs.filter(function(b){return /^(Stop|Jooji)$/.test((b.textContent||"").trim())&&b.offsetParent!==null})[0]}
-var restored=false;
-function restore(){if(restored)return;var d=load();var li=linkInput(),sb=scriptBox();if(d.link&&li)setVal(li,d.link);if(d.script&&sb&&!sb.value)setVal(sb,d.script);if(d.voice){var bs=[].slice.call(document.querySelectorAll("button"));var vb=bs.filter(function(b){return (b.textContent||"").indexOf(d.voice)===0})[0];if(vb&&vb.getAttribute("aria-pressed")!=="true")vb.click()}if(d.tab){var ts=[].slice.call(document.querySelectorAll('[role="tab"],button'));var tb=ts.filter(function(b){return (b.textContent||"").trim()===d.tab})[0];if(tb)tb.click()}if(li||sb)restored=true}
-document.addEventListener("input",function(e){var t=e.target;if(t===linkInput())save({link:t.value});if(t===scriptBox())save({script:t.value})},true);
-document.addEventListener("click",function(e){var b=e.target.closest?e.target.closest("button"):null;if(!b)return;var tx=(b.textContent||"").trim();if(tx.indexOf("Muuse")===0)save({voice:"Muuse"});if(tx.indexOf("Ubax")===0)save({voice:"Ubax"});if(tx==="YouTube"||tx==="Fayl muuqaal")save({tab:tx})},true);
-setInterval(function(){var li=linkInput(),sb=scriptBox();var p={};if(li&&li.value)p.link=li.value;if(sb&&sb.value)p.script=sb.value;if(p.link||p.script)save(p)},3000);
-var bar=null;
-function ensureBar(){if(bar&&document.body.contains(bar))return bar;bar=document.createElement("button");bar.id="sp-retry-bar";bar.type="button";bar.innerHTML='<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-4px;margin-right:8px"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>Mar kale isku day';bar.style.cssText="position:fixed;left:16px;right:16px;bottom:16px;z-index:9998;background:#0252D9;color:#fff;border:0;border-radius:999px;padding:16px;font-size:17px;font-weight:700;box-shadow:0 8px 24px rgba(2,82,217,.35);display:none";bar.onclick=function(){try{sessionStorage.setItem("sp_resume_once","1")}catch(e){}var d=load();var li=linkInput();if(d.link&&li&&!li.value)setVal(li,d.link);setTimeout(function(){var r=findRun();if(r){bar.style.display="none";r.click()}else{location.reload()}},350)};document.body.appendChild(bar);return bar}
-function tick(){restore();var d=load();var toast=document.body.innerText||"";var failed=/ma jawaabin|lama dhammaystiri karin|waa buuxaa|khalad|joogsaday/i.test(toast.slice(0,4000));var hasLink=!!(d.link||(linkInput()&&linkInput().value));var show=hasLink&&!findRun()&&!findStop()&&(failed||document.querySelector("#sp-retry-bar")&&bar.style.display!=="none");if(hasLink&&!findRun()&&!findStop()){var bb=ensureBar();bb.style.display="flex";bb.style.alignItems="center";bb.style.justifyContent="center"}else if(findRun()||findStop()){if(bar)bar.style.display="none"}}
-new MutationObserver(function(){tick()}).observe(document.documentElement,{childList:true,subtree:true});
-setInterval(tick,1500);window.addEventListener("load",function(){setTimeout(restore,600);setTimeout(restore,2000)});
-})();
+function allButtons(){return [].slice.call(document.querySelectorAll("button"))}
+function bundleRun(){return allButtons().filter(function(b){return b.id!=="sp-flow-run"&&/^(Run)$/.test((b.textContent||"").trim())})[0]}
+function bundleStop(){return allButtons().filter(function(b){return b.id!=="sp-flow-stop"&&/^(Stop|Joojinayaa)$/.test((b.textContent||"").trim())})[0]}
+function fileName(){var el=document.querySelector(".filename");return el?(el.textContent||"").trim():""}
+function sourceSig(){var li=linkInput();var link=(li&&li.value.trim())||load().link||"";var fn=fileName();return fn?("file:"+fn):(link?("link:"+link):"")}
+function scriptText(){var sb=scriptBox();return ((sb&&sb.value)||load().script||"").trim()}
 
-// True resume: on retry, send already-translated segments so the
-// server keeps them and generates only the missing ones.
-var realFetch2=window.fetch.bind(window);
+/* ---- state ---- */
+var state=load().flow||""; /* "" | working | failed | ready */
+var statusText="";
+var stopRequested=false;
+var optimisticUntil=0;
+var lastVerdict=0;
+function setState(s){if(state!==s){state=s;save({flow:s})}render()}
+
+var restored=false;
+function restore(){if(restored)return;var d=load();var li=linkInput(),sb=scriptBox();if(d.link&&li)setVal(li,d.link);if(d.script&&sb&&!sb.value)setVal(sb,d.script);if(d.voice){var vb=allButtons().filter(function(b){return (b.textContent||"").indexOf(d.voice)===0})[0];if(vb&&vb.getAttribute("aria-pressed")!=="true")vb.click()}if(d.tab){var tb=[].slice.call(document.querySelectorAll('[role="tab"],button')).filter(function(b){return (b.textContent||"").trim()===d.tab})[0];if(tb)tb.click()}if(li||sb)restored=true}
+
+document.addEventListener("input",function(e){var t=e.target;
+  if(t===linkInput()){save({link:t.value});
+    /* new link after a ready/failed script -> fresh RUN for the new source */
+    if((state==="ready"||state==="failed")&&t.value.trim()&&("link:"+t.value.trim())!==load().scriptSig)setState("");
+    render()}
+  if(t===scriptBox()){if(t.value.trim()){save({script:t.value,scriptSig:sourceSig()||load().scriptSig||""});
+    if(state!=="working"&&state!=="failed")setState("ready")}render()}
+},true);
+document.addEventListener("change",function(e){var t=e.target;
+  if(t&&t.type==="file"&&t.files&&t.files[0]){if(state==="ready"||state==="failed")setState("");render()}
+},true);
+document.addEventListener("click",function(e){var b=e.target.closest?e.target.closest("button"):null;if(!b)return;var tx=(b.textContent||"").trim();
+  if(tx.indexOf("Muuse")===0)save({voice:"Muuse"});
+  if(tx.indexOf("Ubax")===0)save({voice:"Ubax"});
+  if(tx==="YouTube"||tx==="Fayl muuqaal")save({tab:tx});
+  /* bundle Run clicked directly (keyboard Enter etc.) */
+  if(b!==barRun&&tx==="Run")beginWork(false);
+},true);
+setInterval(function(){var li=linkInput(),sb=scriptBox();var p={};
+  if(li&&li.value)p.link=li.value;
+  if(sb&&sb.value){p.script=sb.value;if(state==="working")p.scriptSig=sourceSig()}
+  if(p.link||p.script)save(p)},3000);
+
+/* ---- fetch watch: working / done / error + resume injection ---- */
+var prevFetch=window.fetch.bind(window);
+function parseResume(script){var out=[],re=/\[(\d+):(\d{2})(?:\.\d)?(?:\s*-\s*\d+:\d{2}(?:\.\d)?)?\]\s*([^\[]+?)(?=\n\s*\[|$)/g,m;
+  while((m=re.exec(script))){var sec=Number(m[1])*60+Number(m[2]);var text=m[3].replace(/\s+/g," ").trim();if(text)out.push({sec:sec,text:text})}return out}
 window.fetch=function(input,init){
-  try{
-    var url=typeof input==="string"?input:(input&&input.url)||"";
-    if(url.indexOf("/api/ai/translate")>=0&&sessionStorage.getItem("sp_resume_once")==="1"){
-      sessionStorage.removeItem("sp_resume_once");
-      var d=load(),script=(scriptBox()&&scriptBox().value)||d.script||"";
-      var resume=[],re=/\[(\d+):(\d{2})(?:\.(\d))?\]\s*([^\[]+?)(?=\n\s*\[|$)/g,m;
-      while((m=re.exec(script))){var sec=Number(m[1])*60+Number(m[2])+(m[3]?Number(m[3])/10:0);var text=m[4].replace(/\s+/g," ").trim();if(text)resume.push({sec:sec,text:text});}
-      if(resume.length&&init&&typeof init.body==="string"){
-        var body=JSON.parse(init.body);body.resume=resume;
-        init=Object.assign({},init,{body:JSON.stringify(body)});
+  var url=typeof input==="string"?input:(input&&input.url)||"";
+  var path=url.replace(/^https?:\/\/[^/]+/,"");
+  var method=((init&&init.method)||(input&&input.method)||"GET").toUpperCase();
+  var isAI=method==="POST"&&(path.indexOf("/api/ai/translate")===0||path.indexOf("/api/ai/upload")===0);
+  if(isAI){
+    try{
+      if(path.indexOf("/api/ai/translate")===0&&sessionStorage.getItem("sp_resume_once")==="1"){
+        sessionStorage.removeItem("sp_resume_once");
+        var d=load();
+        if(d.scriptSig&&sourceSig()&&d.scriptSig!==sourceSig()){/* different source: no resume */}
+        else{var resume=parseResume(scriptText());
+          if(resume.length&&init&&typeof init.body==="string"){var body=JSON.parse(init.body);body.resume=resume;init=Object.assign({},init,{body:JSON.stringify(body)})}}
       }
-    }
-  }catch(e){}
-  return realFetch2(input,init);
+    }catch(e){}
+    setState("working");stopRequested=false;
+    var p=prevFetch(input,init);
+    p.then(function(r){
+      try{
+        var clone=r.clone();
+        if(clone.body&&clone.body.getReader){
+          var reader=clone.body.getReader(),dec=new TextDecoder(),buf="";
+          (function pump(){reader.read().then(function(res){
+            if(res.done){finishFromText(buf,r.status);return}
+            buf+=dec.decode(res.value,{stream:true});
+            var notes=buf.match(/"note":"([^"]+)"/g);
+            if(notes&&notes.length){try{statusText=JSON.parse("{"+notes[notes.length-1]+"}").note;render()}catch(e){}}
+            pump();
+          }).catch(function(){})})();
+        }else{clone.text().then(function(t){finishFromText(t,r.status)}).catch(function(){})}
+      }catch(e){}
+    }).catch(function(){ if(!stopRequested)setState("failed"); else setState("failed"); });
+    return p;
+  }
+  return prevFetch(input,init);
 };
+function finishFromText(t,status){
+  lastVerdict=Date.now();optimisticUntil=0;
+  if(stopRequested){setState("failed");return}
+  if(/"error"\s*:/.test(t)||status>=400){setState("failed");return}
+  if(/"done"\s*:\s*true/.test(t)){statusText="";setState("ready");return}
+  /* upload step finished, translate follows; stay working briefly */
+  optimisticUntil=Date.now()+4000;render();
+}
+
+/* ---- bar UI ---- */
+var bar=null,barRun=null,barStop=null,barRegen=null,barProg=null,barStatus=null;
+function ensureBar(){
+  if(bar&&document.body.contains(bar))return bar;
+  var st=document.createElement("style");
+  st.textContent=
+   ".run-inline{display:none!important}"+
+   "#sp-flow-bar{position:fixed;left:16px;right:16px;bottom:16px;z-index:9998;display:none;flex-direction:column;gap:8px}"+
+   "#sp-flow-prog{background:#fff;border:1px solid #E2E8F0;border-radius:14px;padding:10px 14px;box-shadow:0 8px 24px rgba(2,82,217,.18);display:none;flex-direction:column;gap:7px}"+
+   "#sp-flow-status{font-size:14px;font-weight:600;color:#1E293B;display:flex;align-items:center;gap:8px}"+
+   ".sp-flow-spin{width:16px;height:16px;flex:none;border-radius:50%;border:2px solid #BAE6FD;border-top-color:#0252D9;animation:spflowspin .8s linear infinite}"+
+   "@keyframes spflowspin{to{transform:rotate(360deg)}}"+
+   "#sp-flow-track{height:6px;border-radius:999px;background:#E0F2FE;overflow:hidden}"+
+   "#sp-flow-fill{height:100%;width:40%;border-radius:999px;background:#0252D9;animation:spflowmove 1.2s ease-in-out infinite alternate}"+
+   "@keyframes spflowmove{from{margin-left:0}to{margin-left:60%}}"+
+   "#sp-flow-btns{display:flex;gap:10px}"+
+   ".sp-flow-btn{flex:1;border:0;border-radius:999px;padding:16px;font-size:17px;font-weight:700;color:#fff;box-shadow:0 8px 24px rgba(2,82,217,.35);display:flex;align-items:center;justify-content:center;gap:8px}"+
+   "#sp-flow-run{background:#0252D9}#sp-flow-run:disabled{opacity:.65}"+
+   "#sp-flow-stop{background:#DC2626;box-shadow:0 8px 24px rgba(220,38,38,.35)}"+
+   "#sp-flow-regen{background:#0252D9}";
+  document.head.appendChild(st);
+  bar=document.createElement("div");bar.id="sp-flow-bar";
+  bar.innerHTML=
+   '<div id="sp-flow-prog"><div id="sp-flow-status"><span class="sp-flow-spin"></span><span id="sp-flow-status-text">Shaqadu waa socotaa…</span></div><div id="sp-flow-track"><div id="sp-flow-fill"></div></div></div>'+
+   '<div id="sp-flow-btns">'+
+   '<button type="button" class="sp-flow-btn" id="sp-flow-run">RUN</button>'+
+   '<button type="button" class="sp-flow-btn" id="sp-flow-stop">STOP</button>'+
+   '<button type="button" class="sp-flow-btn" id="sp-flow-regen"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>Regenerate</button>'+
+   '</div>';
+  document.body.appendChild(bar);
+  barRun=bar.querySelector("#sp-flow-run");
+  barStop=bar.querySelector("#sp-flow-stop");
+  barRegen=bar.querySelector("#sp-flow-regen");
+  barProg=bar.querySelector("#sp-flow-prog");
+  barStatus=bar.querySelector("#sp-flow-status-text");
+  barRun.onclick=function(){beginWork(false)};
+  barRegen.onclick=function(){beginWork(true)};
+  barStop.onclick=function(){
+    stopRequested=true;statusText="Waa la joojinayaa…";render();
+    var bs=bundleStop();if(bs)bs.click();
+    /* if bundle stop does not end work quickly, still show Regenerate */
+    setTimeout(function(){if(stopRequested&&!bundleStop())setState("failed")},2500);
+  };
+  return bar;
+}
+function beginWork(resume){
+  var d=load();var li=linkInput();
+  if(d.link&&li&&!li.value)setVal(li,d.link);
+  try{if(resume)sessionStorage.setItem("sp_resume_once","1");else sessionStorage.removeItem("sp_resume_once")}catch(e){}
+  stopRequested=false;statusText="Shaqadu waa socotaa…";optimisticUntil=Date.now()+6000;
+  setState("working");
+  setTimeout(function(){
+    var r=bundleRun();
+    if(r&&!r.disabled){r.click()}
+    else if(!r){location.reload()}
+    else{optimisticUntil=Date.now()+3000;render()}
+  },350);
+}
+function workingNow(){
+  if(bundleStop())return true;
+  var ss=document.querySelector(".stream-status");
+  if(ss&&ss.offsetParent!==null)return true;
+  if(state==="working"&&Date.now()<optimisticUntil)return true;
+  return false;
+}
+function render(){
+  if(!document.body)return;
+  ensureBar();
+  var hasSource=!!sourceSig();
+  var hasScript=!!scriptText();
+  var working=workingNow()&&!(state!=="working"&&Date.now()-lastVerdict<=3000);
+  if(working&&state!=="working"&&Date.now()-lastVerdict>3000){state="working";save({flow:state})}
+  if(!working&&state==="working"&&Date.now()>=optimisticUntil){
+    /* work ended without fetch verdict: script -> ready, else failed */
+    state=hasScript&&!stopRequested?"ready":"failed";save({flow:state});
+  }
+  if(state!=="working"&&state!=="failed"&&hasScript&&hasSource)state="ready";
+  var showRun=false,showStop=false,showRegen=false,showProg=false;
+  if(state==="working"||working){showRun=true;showStop=true;showProg=true}
+  else if(state==="failed"&&hasSource){showRegen=true}
+  else if(state==="ready"){/* all hidden, script stays */}
+  else if(hasSource&&!hasScript){showRun=true}
+  bar.style.display=(showRun||showStop||showRegen)?"flex":"none";
+  barRun.style.display=showRun?"flex":"none";
+  barRun.disabled=!!(state==="working"||working);
+  barRun.innerHTML=(state==="working"||working)?'<span class="sp-flow-spin" style="border-color:#ffffff55;border-top-color:#fff"></span>RUN':"RUN";
+  barStop.style.display=showStop?"flex":"none";
+  barRegen.style.display=showRegen?"flex":"none";
+  barProg.style.display=showProg?"flex":"none";
+  if(showProg){
+    var ss=document.querySelector(".stream-status");
+    var txt=statusText||(ss?(ss.textContent||"").trim():"")||"Shaqadu waa socotaa…";
+    if(barStatus.textContent!==txt)barStatus.textContent=txt;
+  }
+}
+/* error toast fallback (bundle toasts) */
+function tick(){
+  restore();
+  var txt=(document.body&&document.body.innerText||"").slice(0,4000);
+  if(state==="working"&&/ma jawaabin|lama dhammaystiri karin|waa buuxaa|khalad dhacay|joogsaday/i.test(txt)&&!bundleStop())setState("failed");
+  render();
+}
+new MutationObserver(function(){tick()}).observe(document.documentElement,{childList:true,subtree:true});
+setInterval(tick,1200);
+window.addEventListener("load",function(){setTimeout(restore,600);setTimeout(restore,2000);setTimeout(render,700)});
+render();
+})();
 </script>
 </body>
 </html>
