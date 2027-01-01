@@ -213,7 +213,7 @@ html,body{background:#F8F9FA !important}
 /* Subtitle sits inside the title: short of the first S and last T */
 .tj .brand-tag{margin-left:11px !important;letter-spacing:.07em !important}
 </style>
-  </head>
+  <link rel="manifest" href="/manifest.json"><meta name="theme-color" content="#0252D9"></head>
   <body>
     <div data-sp-agent-root=""></div>
   <!-- SP MENU: menu-ga 2-da xariiq (bilow). Si aad uga saarto, tirtir ilaa "SP MENU (dhammaad)". -->
@@ -500,5 +500,5 @@ html,body{background:#F8F9FA !important}
 })();
 </script>
 <!-- SP MENU (dhammaad) -->
-</body>
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js')</script></body>
 </html>
