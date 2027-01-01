@@ -353,7 +353,7 @@ html,body{background:#F8F9FA !important}
     if(s===429)return 'Xadka Google AI Studio-gaaga wuu dhammaaday. Wax yar sug ama model kale dooro.';
     if(s===400||s===401||s===403)return 'Google wuu diiday codsiga. Hubi API Key-gaaga, ama linkigu ha ahaado muuqaal furan (public).';
     if(s===404)return 'Model-kan lama helin. Menu > Google AI Studio ka dooro model kale.';
-    return 'Google AI hadda ma jawaabin. Mar kale isku day.';
+    return 'Google AI hadda ma jawaabin. Mar kale isku day. (code '+s+')';
   }
   function fail(s,msg){var e=new Error(msg||friendly(s));e.status=s;return e}
   function reply(obj,status){return new Response(JSON.stringify(obj),{status:status||200,headers:{'Content-Type':'application/json'}})}
